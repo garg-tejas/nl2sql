@@ -1,173 +1,239 @@
-"""
-Execution Accuracy Evaluator
+"""Bounded, read-only SQLite result agreement (not general SQL equivalence).
 
-Evaluates SQL queries by executing them against actual SQLite databases
-and comparing the results.
+See benchmarks/EXECUTION-PROTOCOL.md for ordering, types, and limitations.
 """
 
-import sqlite3
+from collections import Counter
+from contextlib import closing
+import math
 from pathlib import Path
-from typing import Tuple, Optional, List, Any
-import hashlib
+import re
+import sqlite3
+import time
+from typing import Any, List, Optional, Tuple
+
+
+EXECUTION_PROTOCOL = {
+    "version": "sqlite-result-agreement-v2",
+    "scope": "one_database_instance_not_semantic_equivalence_or_official_spider",
+    "values": "strict_sqlite_storage_types_exact_text_blob_and_float",
+    "columns": "positional_including_empty_result_arity",
+    "rows": "ordered_if_gold_has_top_level_order_by_else_duplicate_preserving_multiset",
+    "execution": "read_only_authorized_select_progress_deadline_bounded_rows",
+}
+
+
+def has_top_level_order_by(sql: str) -> bool:
+    """Find ORDER BY outside parentheses, comments, and SQLite quoted tokens.
+
+    This lexical check selects a comparison policy, not SQL semantic equivalence.
+    SQLite itself validates the query before this policy is used.
+    """
+    depth = 0
+    tokens = []
+    index = 0
+    while index < len(sql):
+        char = sql[index]
+        if sql.startswith("--", index):
+            end = sql.find("\n", index + 2)
+            index = len(sql) if end == -1 else end + 1
+            continue
+        if sql.startswith("/*", index):
+            end = sql.find("*/", index + 2)
+            index = len(sql) if end == -1 else end + 2
+            continue
+        if char in "'\"`[":
+            closer = "]" if char == "[" else char
+            if depth == 0:
+                tokens.append("<quoted>")
+            index += 1
+            while index < len(sql):
+                if sql[index] == closer:
+                    if closer != "]" and index + 1 < len(sql) and sql[index + 1] == closer:
+                        index += 2
+                        continue
+                    index += 1
+                    break
+                index += 1
+            continue
+        if char == "(":
+            if depth == 0:
+                tokens.append("<parenthesis>")
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        elif depth == 0 and (char.isalpha() or char == "_"):
+            end = index + 1
+            while end < len(sql) and (sql[end].isalnum() or sql[end] in "_$"):
+                end += 1
+            tokens.append(sql[index:end].upper())
+            index = end
+            continue
+        elif depth == 0 and not char.isspace():
+            tokens.append(char)
+        index += 1
+    return any(first == "ORDER" and second == "BY" for first, second in zip(tokens, tokens[1:]))
+
+
+def _typed_value(value: Any) -> tuple:
+    if value is None:
+        return ("null",)
+    if isinstance(value, bool):
+        return ("bool", value)
+    if isinstance(value, int):
+        return ("integer", value)
+    if isinstance(value, float):
+        # SQLite does not preserve NaN, but callers of results_match may supply it.
+        if math.isnan(value):
+            raise ValueError("NaN is not a comparable SQLite result value")
+        return ("real", value.hex())
+    if isinstance(value, str):
+        return ("text", value)
+    if isinstance(value, bytes):
+        return ("blob", value)
+    raise ValueError(f"Unsupported result value type: {type(value).__name__}")
 
 
 class ExecutionEvaluator:
-    """
-    Evaluates SQL queries by executing them and comparing results.
-    
-    This requires the actual Spider database files (.sqlite) to be present.
-    """
-    
-    def __init__(self, databases_dir: str):
-        """
-        Initialize the execution evaluator.
-        
-        Args:
-            databases_dir: Path to directory containing Spider database folders
-        """
-        self.databases_dir = Path(databases_dir)
-        self._connection_cache = {}
-    
+    """Evaluate strict result agreement on one trusted, existing SQLite fixture."""
+
+    def __init__(self, databases_dir: str, *, query_timeout: float = 30.0, max_rows: int = 100_000):
+        self.databases_dir = Path(databases_dir).resolve()
+        if not math.isfinite(query_timeout) or query_timeout <= 0:
+            raise ValueError("query_timeout must be finite and positive")
+        if isinstance(max_rows, bool) or not isinstance(max_rows, int) or max_rows < 1:
+            raise ValueError("max_rows must be a positive integer")
+        self.query_timeout = query_timeout
+        self.max_rows = max_rows
+
     def get_database_path(self, db_id: str) -> Optional[Path]:
-        """Get the path to a database file."""
-        # Spider databases are in subdirectories named after db_id
-        db_path = self.databases_dir / db_id / f"{db_id}.sqlite"
-        if db_path.exists():
-            return db_path
-        
-        # Try alternate naming
-        db_path = self.databases_dir / db_id / "database.sqlite"
-        if db_path.exists():
-            return db_path
-            
+        """Resolve supported fixture names without traversal or symlink escape."""
+        if not isinstance(db_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", db_id):
+            return None
+        for name in (f"{db_id}.sqlite", "database.sqlite"):
+            candidate = (self.databases_dir / db_id / name).resolve()
+            if candidate.is_relative_to(self.databases_dir) and candidate.is_file():
+                return candidate
         return None
-    
-    def execute_sql(self, sql: str, db_id: str, timeout: float = 30.0) -> Tuple[bool, Optional[List], Optional[str]]:
-        """
-        Execute SQL query against a database.
-        
-        Args:
-            sql: SQL query to execute
-            db_id: Database identifier
-            timeout: Query timeout in seconds
-            
-        Returns:
-            Tuple of (success, results, error_message)
-        """
+
+    @staticmethod
+    def _authorize(action, first, second, database, trigger):
+        # Deny all DDL, DML, transactions, ATTACH/DETACH, PRAGMA, and external I/O.
+        if action == sqlite3.SQLITE_FUNCTION:
+            return sqlite3.SQLITE_DENY if (second or "").lower() in {
+                "load_extension", "readfile", "writefile", "fts3_tokenizer"
+            } else sqlite3.SQLITE_OK
+        if action == sqlite3.SQLITE_READ:
+            return sqlite3.SQLITE_OK if database in {"main", None} else sqlite3.SQLITE_DENY
+        if action in {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_RECURSIVE}:
+            return sqlite3.SQLITE_OK
+        return sqlite3.SQLITE_DENY
+
+    def _execute_sql(self, sql: str, db_id: str, timeout: float):
+        if not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
+            return False, None, "Execution Error: timeout must be finite and positive", None
         db_path = self.get_database_path(db_id)
         if db_path is None:
-            return False, None, f"Database not found: {db_id}"
-        
+            return False, None, f"Database not found or invalid identifier: {db_id}", None
+        deadline = time.monotonic() + timeout
+        timed_out = False
+
+        def expired():
+            nonlocal timed_out
+            timed_out = time.monotonic() >= deadline
+            return int(timed_out)
+
         try:
-            conn = sqlite3.connect(str(db_path), timeout=timeout)
-            conn.text_factory = str
-            cursor = conn.cursor()
-            
-            cursor.execute(sql)
-            results = cursor.fetchall()
-            
-            conn.close()
-            return True, results, None
-            
-        except sqlite3.Error as e:
-            return False, None, f"SQL Error: {str(e)}"
-        except Exception as e:
-            return False, None, f"Execution Error: {str(e)}"
-    
-    def normalize_results(self, results: List) -> str:
-        """
-        Normalize query results for comparison.
-        
-        Sorts rows and converts to a canonical string representation.
-        """
+            # sqlite's timeout only controls busy/lock waits. The progress handler
+            # below is the actual SQL execution deadline, including row fetching.
+            with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True,
+                                         timeout=min(timeout, 0.1))) as conn:
+                conn.execute("PRAGMA query_only = ON")
+                conn.execute("PRAGMA trusted_schema = OFF")
+                conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 16 * 1024 * 1024)
+                conn.setlimit(sqlite3.SQLITE_LIMIT_SQL_LENGTH, 100_000)
+                conn.set_authorizer(self._authorize)
+                conn.set_progress_handler(expired, 1000)
+                if expired():
+                    return False, None, "SQL execution timed out", None
+                cursor = conn.execute(sql)
+                if cursor.description is None:
+                    return False, None, "Only result-producing read-only queries are allowed", None
+                column_count = len(cursor.description)
+                results = []
+                result_bytes = 0
+                while True:
+                    if expired():
+                        return False, None, "SQL execution timed out", None
+                    row = cursor.fetchone()
+                    if row is None:
+                        break
+                    result_bytes += sum(
+                        len(value.encode("utf-8")) if isinstance(value, str)
+                        else len(value) if isinstance(value, bytes) else 8
+                        for value in row
+                    )
+                    if result_bytes > 16 * 1024 * 1024:
+                        return False, None, "Result value-size limit exceeded (16 MiB)", None
+                    results.append(row)
+                    if len(results) > self.max_rows:
+                        return False, None, f"Result row limit exceeded ({self.max_rows})", None
+                if expired():
+                    return False, None, "SQL execution timed out", None
+                return True, results, None, column_count
+        except sqlite3.Error as error:
+            if timed_out or time.monotonic() >= deadline:
+                return False, None, "SQL execution timed out", None
+            return False, None, f"SQL Error: {error}", None
+        except Exception as error:
+            return False, None, f"Execution Error: {error}", None
+
+    def execute_sql(self, sql: str, db_id: str, timeout: float = 30.0) -> Tuple[bool, Optional[List], Optional[str]]:
+        """Preserve the original (success, rows, error) interface."""
+        success, rows, error, _ = self._execute_sql(sql, db_id, timeout)
+        return success, rows, error
+
+    def normalize_results(self, results: List, ordered: bool = False) -> str:
+        """Typed serialization for compatibility, never lowercasing or trimming values."""
         if results is None:
-            return ""
-        
-        # Convert all values to strings and sort
-        normalized = []
-        for row in results:
-            normalized_row = tuple(
-                str(v).lower().strip() if v is not None else "null"
-                for v in row
-            )
-            normalized.append(normalized_row)
-        
-        # Sort rows for order-independent comparison
-        normalized.sort()
-        
-        return str(normalized)
-    
-    def results_match(self, results1: List, results2: List) -> bool:
-        """Check if two result sets are equivalent."""
-        norm1 = self.normalize_results(results1)
-        norm2 = self.normalize_results(results2)
-        return norm1 == norm2
-    
-    def evaluate(
-        self,
-        gold_sql: str,
-        predicted_sql: str,
-        db_id: str
-    ) -> Tuple[bool, Optional[bool], str]:
+            return "<unavailable>"
+        rows = [tuple(_typed_value(value) for value in row) for row in results]
+        return repr(rows if ordered else sorted(rows))
+
+    def results_match(self, results1: List, results2: List, ordered: bool = False) -> bool:
+        """Strict typed rows; unordered comparison retains duplicate multiplicities."""
+        if results1 is None or results2 is None:
+            return False
+        try:
+            first = [tuple(_typed_value(value) for value in row) for row in results1]
+            second = [tuple(_typed_value(value) for value in row) for row in results2]
+            return first == second if ordered else Counter(first) == Counter(second)
+        except ValueError:
+            return False
+
+    def evaluate(self, gold_sql: str, predicted_sql: str, db_id: str, *, ordered: Optional[bool] = None) -> Tuple[bool, Optional[bool], str]:
+        """Preserve legacy tuple semantics: first flag means gold was evaluable.
+
+        A failing predicted query returns (True, False, message) and counts as an
+        incorrect prediction. A failing gold query returns (False, None, message).
         """
-        Evaluate execution accuracy.
-        
-        Args:
-            gold_sql: Ground truth SQL query
-            predicted_sql: Predicted SQL query
-            db_id: Database identifier
-            
-        Returns:
-            Tuple of (could_execute, results_match, message)
-            - could_execute: Whether both queries could be executed
-            - results_match: Whether results are equivalent (None if couldn't execute)
-            - message: Status message
-        """
-        # Execute gold query
-        gold_success, gold_results, gold_error = self.execute_sql(gold_sql, db_id)
-        if not gold_success:
+        gold_ok, gold_rows, gold_error, gold_width = self._execute_sql(gold_sql, db_id, self.query_timeout)
+        if not gold_ok:
             return False, None, f"Gold query failed: {gold_error}"
-        
-        # Execute predicted query
-        pred_success, pred_results, pred_error = self.execute_sql(predicted_sql, db_id)
-        if not pred_success:
+        pred_ok, pred_rows, pred_error, pred_width = self._execute_sql(predicted_sql, db_id, self.query_timeout)
+        if not pred_ok:
             return True, False, f"Predicted query failed: {pred_error}"
-        
-        # Compare results
-        match = self.results_match(gold_results, pred_results)
-        
+        preserve_order = has_top_level_order_by(gold_sql) if ordered is None else ordered
+        if gold_width != pred_width:
+            return True, False, f"Result column counts differ (gold: {gold_width}, predicted: {pred_width})"
+        match = self.results_match(gold_rows, pred_rows, ordered=preserve_order)
+        policy = "ordered" if preserve_order else "multiset"
         if match:
-            return True, True, "Results match"
-        else:
-            gold_count = len(gold_results) if gold_results else 0
-            pred_count = len(pred_results) if pred_results else 0
-            return True, False, f"Results differ (gold: {gold_count} rows, predicted: {pred_count} rows)"
+            return True, True, f"Results match ({policy}, strict types; one database instance)"
+        return True, False, f"Results differ ({policy}; gold: {len(gold_rows)} rows, predicted: {len(pred_rows)} rows)"
 
 
-def evaluate_execution(
-    gold_sql: str,
-    predicted_sql: str,
-    db_id: str,
-    databases_dir: str
-) -> Tuple[Optional[bool], str]:
-    """
-    Convenience function to evaluate execution accuracy.
-    
-    Args:
-        gold_sql: Ground truth SQL query
-        predicted_sql: Predicted SQL query
-        db_id: Database identifier
-        databases_dir: Path to Spider databases directory
-        
-    Returns:
-        Tuple of (match_result, message)
-        - match_result: True if results match, False if not, None if couldn't execute
-        - message: Status message
-    """
-    evaluator = ExecutionEvaluator(databases_dir)
-    could_execute, match, message = evaluator.evaluate(gold_sql, predicted_sql, db_id)
-    
-    if not could_execute:
-        return None, message
-    
-    return match, message
+def evaluate_execution(gold_sql: str, predicted_sql: str, db_id: str, databases_dir: str) -> Tuple[Optional[bool], str]:
+    """Return (None, reason) for unavailable gold, otherwise (match, reason)."""
+    could_execute, match, message = ExecutionEvaluator(databases_dir).evaluate(gold_sql, predicted_sql, db_id)
+    return (match if could_execute else None), message

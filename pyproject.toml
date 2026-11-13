@@ -5,6 +5,7 @@ description = "A modular pipeline that converts natural language questions into 
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+    "certifi>=2026.10.19",
     "flask>=3.1.2",
     "openai>=1.0.0",
     "pydantic>=2.0",
@@ -18,3 +19,6 @@ dependencies = [
 dev = [
     "pytest>=9.0.2",
 ]
+
+[tool.uv]
+required-version = ">=0.13.4"

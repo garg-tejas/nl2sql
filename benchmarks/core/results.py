@@ -23,6 +23,7 @@ class BenchmarkResult:
     is_valid_sql: bool = True
     error: Optional[str] = None
     latency_ms: float = 0.0
+    execution_message: str = ""
 
 
 @dataclass
@@ -37,6 +38,8 @@ class BenchmarkReport:
     error_count: int = 0
     total_latency_ms: float = 0.0
     results: List[BenchmarkResult] = field(default_factory=list)
+    execution_protocol: Optional[Dict] = None
+    text_match_protocol: Optional[Dict] = None
     
     @property
     def exact_match_accuracy(self) -> float:
@@ -81,4 +84,6 @@ class BenchmarkReport:
             "valid_sql_rate": round(self.valid_sql_rate * 100, 2),
             "error_count": self.error_count,
             "avg_latency_ms": round(self.avg_latency_ms, 2),
+            "execution_protocol": self.execution_protocol,
+            "text_match_protocol": self.text_match_protocol,
         }

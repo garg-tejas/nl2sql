@@ -13,6 +13,7 @@ from typing import Callable, Optional
 
 from .core import BenchmarkResult, BenchmarkReport, SpiderDataLoader, SQLNormalizer
 from .evaluators import evaluate_exact_match
+from .core.normalizer import TEXT_MATCH_PROTOCOL
 
 
 class SpiderBenchmark:
@@ -92,6 +93,10 @@ class SpiderBenchmark:
         
         samples = self.loader.get_samples(n_samples, shuffle, seed)
         report = BenchmarkReport()
+        report.text_match_protocol = dict(TEXT_MATCH_PROTOCOL)
+        if self._use_execution:
+            from .evaluators.execution import EXECUTION_PROTOCOL
+            report.execution_protocol = dict(EXECUTION_PROTOCOL)
         
         if verbose:
             self._print_config(len(samples))
@@ -206,11 +211,12 @@ class SpiderBenchmark:
             self._databases_dir
         )
         result.execution_match = match
+        result.execution_message = message
         if match:
             report.execution_match_count += 1
     
     def _is_valid_sql(self, sql: str) -> bool:
-        """Check if SQL is syntactically valid."""
+        """Legacy field: recognize a statement type, not full SQL validity."""
         try:
             import sqlparse
             parsed = sqlparse.parse(sql)
@@ -224,7 +230,7 @@ class SpiderBenchmark:
         if self._use_llm_judge:
             print("  LLM Judge: enabled")
         if self._use_execution:
-            print("  Execution Eval: enabled")
+            print("  Execution Eval: local SQLite result agreement v2 (not official Spider)")
         print("-" * 60)
     
     def _print_progress(self, current: int, total: int, report: BenchmarkReport):
@@ -251,7 +257,7 @@ class SpiderBenchmark:
         if self._use_execution:
             print(f"  Execution Match:     {report.execution_accuracy * 100:.2f}%")
         
-        print(f"  Valid SQL Rate:      {report.valid_sql_rate * 100:.2f}%")
+        print(f"  SQL-type Recognition: {report.valid_sql_rate * 100:.2f}%")
         print(f"  Errors:              {report.error_count}")
         print(f"  Avg Latency:         {report.avg_latency_ms:.0f}ms")
         print("=" * 60)
@@ -279,6 +285,7 @@ class SpiderBenchmark:
                     "predicted_sql": r.predicted_sql,
                     "exact_match": r.exact_match,
                     "execution_match": r.execution_match,
+                    "execution_message": r.execution_message,
                     "llm_judge_match": r.llm_judge_match,
                     "llm_judge_score": r.llm_judge_score,
                     "llm_judge_reasoning": r.llm_judge_reasoning,

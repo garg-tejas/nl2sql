@@ -114,12 +114,14 @@ uv run python benchmarks/run_benchmark.py --num-samples 50
 
 | Metric                 | Description                                     |
 | ---------------------- | ----------------------------------------------- |
-| **Exact Match**        | Normalized string comparison of SQL             |
-| **Execution Accuracy** | Compares query results against actual databases |
-| **LLM Judge**          | Semantic equivalence evaluation via LLM         |
-| **Valid SQL Rate**     | Percentage of syntactically valid SQL generated |
+| **Exact Match**        | Local quote-aware token agreement; not official Spider exact-set scoring |
+| **Execution Accuracy** | Typed/order-aware result agreement on the evaluated SQLite database |
+| **LLM Judge**          | Model judgment, with exact-text matches short-circuited as matches |
+| **SQL-type Recognition** | `sqlparse` recognizes a statement type; not full syntax validation (legacy JSON field: `valid_sql_rate`) |
 
 ### Sample Output
+
+The following shows the output format. These numbers have not been reproduced with the current execution/text protocols and should not be presented as a current benchmark result.
 
 ```
 ============================================================
@@ -128,7 +130,7 @@ BENCHMARK RESULTS (100 samples)
   Exact Match:         32.00%
   LLM Judge Match:     45.71%
   Execution Match:     78.00%
-  Valid SQL Rate:      85.00%
+  SQL-type Recognition: 85.00%
   Avg Latency:         3,124ms
 ============================================================
 ```
@@ -189,3 +191,7 @@ We intentionally designed this as a **query generation** tool rather than an exe
 2. **Flexibility** - Users can review/modify SQL before running on their databases
 3. **Database Agnostic** - Works with any SQL dialect without needing connections
 4. **Educational Focus** - Transparent reasoning helps users understand SQL
+
+The SQLite execution evaluator now uses a versioned, read-only result-agreement protocol with an actual query progress deadline and typed/order-aware results. It is a local diagnostic rather than official Spider scoring; see [the execution protocol](benchmarks/EXECUTION-PROTOCOL.md) for limits, comparison rules, and offline fixture tests.
+
+Text matching has its own v2 protocol: quoted text and identifiers retain their case, whitespace and delimiters; comment removal applies only outside quotes. Benchmark summaries identify both protocols separately. Historical exact-match scores and judge shortcuts need rescoring of saved predictions before comparison. Offline text checks: `python -m unittest discover -s tests -p test_normalizer.py -v`.

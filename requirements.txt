@@ -8,3 +8,5 @@ pydantic-core>=2.41.5
 python-dotenv>=1.2.1
 requests>=2.32.5
 sqlparse>=0.5.5
+# Minimum CA bundle after the October 2026 trust-store incident.
+certifi>=2026.10.19
