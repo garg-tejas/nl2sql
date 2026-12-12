@@ -4,7 +4,6 @@ Download Spider Dataset
 Downloads the Spider benchmark dataset directly from the official GitHub repository.
 """
 
-import os
 import urllib.request
 from pathlib import Path
 

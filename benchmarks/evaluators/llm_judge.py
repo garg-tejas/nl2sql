@@ -13,7 +13,7 @@ Key principles applied:
 
 import re
 import json
-from typing import Tuple, Optional
+from typing import Optional
 from dataclasses import dataclass
 
 

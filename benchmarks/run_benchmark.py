@@ -59,12 +59,12 @@ Examples:
     
     if not dev_json.exists() or not tables_json.exists():
         print("[ERROR] Spider dataset not found!")
-        print(f"\nExpected files at:")
+        print("\nExpected files at:")
         print(f"  - {dev_json}")
         print(f"  - {tables_json}")
-        print(f"\nTo download, run:")
-        print(f"  python benchmarks/download_spider.py")
-        print(f"\nOr download manually from: https://yale-lily.github.io/spider")
+        print("\nTo download, run:")
+        print("  python benchmarks/download_spider.py")
+        print("\nOr download manually from: https://yale-lily.github.io/spider")
         return 1
     
     # Check databases for execution eval
@@ -124,7 +124,7 @@ Examples:
     
     # Print header
     print(f"\n{'='*60}")
-    print(f"NL2SQL BENCHMARK - Spider Dataset")
+    print("NL2SQL BENCHMARK - Spider Dataset")
     print(f"{'='*60}")
     print(f"Samples: {n_samples}")
     print(f"Seed: {args.seed}")
@@ -139,7 +139,7 @@ Examples:
         benchmark.enable_execution_eval(str(databases_dir))
     
     # Run benchmark
-    report = benchmark.run(
+    benchmark.run(
         n_samples=n_samples,
         seed=args.seed,
         verbose=not args.quiet,

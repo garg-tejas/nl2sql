@@ -9,9 +9,9 @@ import json
 import time
 from pathlib import Path
 from datetime import datetime
-from typing import Callable, Optional
+from typing import Callable
 
-from .core import BenchmarkResult, BenchmarkReport, SpiderDataLoader, SQLNormalizer
+from .core import BenchmarkResult, BenchmarkReport, SpiderDataLoader
 from .evaluators import evaluate_exact_match
 from .core.normalizer import TEXT_MATCH_PROTOCOL
 

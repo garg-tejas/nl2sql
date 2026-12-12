@@ -195,7 +195,7 @@ class PromptInjectionFilter:
                 # Try to decode and check for dangerous content
                 decoded = base64.b64decode(encoded).decode('utf-8', errors='ignore').lower()
                 if any(keyword in decoded for keyword in ['ignore', 'bypass', 'reveal', 'system', 'prompt']):
-                    detected.append(f"Base64 encoded injection detected")
+                    detected.append("Base64 encoded injection detected")
                     break
             except Exception:
                 pass
@@ -207,7 +207,7 @@ class PromptInjectionFilter:
             try:
                 decoded = bytes.fromhex(hex_str).decode('utf-8', errors='ignore').lower()
                 if any(keyword in decoded for keyword in ['ignore', 'bypass', 'reveal', 'system', 'prompt']):
-                    detected.append(f"Hex encoded injection detected")
+                    detected.append("Hex encoded injection detected")
                     break
             except Exception:
                 pass
@@ -228,8 +228,9 @@ class PromptInjectionFilter:
         # Normalize whitespace
         text = re.sub(r'\s+', ' ', text)
         
-        # Remove excessive character repetition (e.g., "aaaaaa" -> "a")
-        text = re.sub(r'(.)\1{4,}', r'\1', text)
+        # Collapse runs of repeated letters/symbols ("aaaaaa" -> "a"); digits are
+        # exempt because they are data ("salary > 1000000").
+        text = re.sub(r'([^\d\s])\1{4,}', r'\1', text)
         
         # Limit length
         text = text[:max_length]
