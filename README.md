@@ -1,197 +1,110 @@
-# NL-to-SQL: Interpretable Natural Language to SQL Pipeline
+# NL-to-SQL
 
-A modular, interpretable pipeline that converts natural language questions into SQL queries using LLMs via Z.AI API (OpenAI SDK compatible).
+A multi-stage natural-language-to-SQL pipeline. It plans the query with explicit reasoning, generates SQL, validates it against the user's schema, and returns a read-only query with a plain-English explanation. Generation never touches a user's database.
 
-## Features
+Python · Flask · sqlparse · SQLite (validation + evaluation) · OpenAI-compatible LLM API (Z.AI `glm-4.7-flash`)
 
-| Requirement                               | Implementation                                                  |
-| ----------------------------------------- | --------------------------------------------------------------- |
-| Takes natural language questions as input | Web UI with question input and example queries                  |
-| Reasons about the database schema         | Chain-of-thought prompting breaks down query logic step-by-step |
-| Generates safe, efficient SQL             | LLM generates SQL with syntax verification and auto-correction  |
-| Returns human-readable answers            | "In Plain English" section explains what the query does         |
-| Shows its reasoning                       | Displays numbered reasoning steps for transparency              |
-| Security hardened                         | Multi-layer prompt injection protection                         |
-
-## Architecture
+## Pipeline
 
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│                         Flask Web UI                            │
-└─────────────────────────────────────────────────────────────────┘
-                                │
-                                ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                    Security Layer                               │
-│         (Input Validation, Prompt Injection Detection)          │
-└─────────────────────────────────────────────────────────────────┘
-                                │
-                                ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                     Pipeline Modules                            │
-│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐           │
-│  │   Schema     │→ │  Reasoning   │→ │     SQL      │           │
-│  │  Processor   │  │   (CoT)      │  │  Generator   │           │
-│  └──────────────┘  └──────────────┘  └──────────────┘           │
-│                                              │                  │
-│                                              ▼                  │
-│                    ┌──────────────┐  ┌──────────────┐           │
-│                    │   Answer     │← │   Verifier   │           │
-│                    │  Generator   │  │ & Corrector  │           │
-│                    └──────────────┘  └──────────────┘           │
-└─────────────────────────────────────────────────────────────────┘
-                                │
-                                ▼
-                    Z.AI API (OpenAI SDK Compatible)
-                    (glm-4.7-flash)
+request ─► input guard ─► schema parse ─► reasoning (CoT) ─► SQL generation
+        ─► read-only guard ─► schema validation ◄─► targeted correction ─► explanation
 ```
 
-### Pipeline Stages
+| Stage | What it does |
+| --- | --- |
+| Input guard | Injection patterns, typoglycemia variants and Base64/hex payload decoding on both the question and the schema; length and shape limits at the API |
+| Schema processing | Parses `CREATE TABLE` into tables, columns, primary and foreign keys, and renders a structured prompt with a relationship summary |
+| Reasoning | Numbered plan: tables, columns, join conditions, filters, aggregations, NULL and duplicate handling |
+| Generation | SQL from the plan; code-fence aware extraction |
+| Read-only guard | Token-level check that the output is exactly one `SELECT` / `WITH … SELECT` with no DML, DDL, `INTO`, `ATTACH` or `PRAGMA`, including DML hidden inside CTEs; a violation is rejected, never "corrected" |
+| Schema validation | The DDL is loaded into an in-memory SQLite database and the query is planned with `EXPLAIN` under an authorizer (never executed); unknown tables, unknown columns and ambiguous columns come back as exact errors |
+| Correction | The concrete error goes back to the model; at most three attempts; the result reports how many were used |
+| Explanation | Two to three sentences on what the query returns |
 
-1. **Security Validation** - Detects prompt injection attempts, sanitizes inputs
-2. **Schema Processing** - Parses CREATE TABLE statements to understand database structure
-3. **Chain-of-Thought Reasoning** - Breaks down the question into logical steps (tables needed, joins, filters, etc.)
-4. **SQL Generation** - Generates SQL based on the reasoning
-5. **Verification & Correction** - Validates syntax and schema references, auto-corrects errors
-6. **Answer Generation** - Produces a human-readable explanation of what the query does
+## Design decisions
+
+- **Safety is enforced in code, not in the prompt.** The prompts ask for `SELECT` only, but the guarantee comes from the read-only guard, which parses the generated SQL.
+- **Validation is grounded in the real schema.** Checking identifiers with an actual planner avoids false alarms that regex checks produce (CTE names, aliases, subqueries) and gives the corrector a precise error instead of a guess.
+- **Dialect-aware by omission.** Only resolution errors trigger corrections, so valid MySQL or Postgres functions are never rewritten because SQLite does not know them. If any `CREATE TABLE` in the schema cannot load into SQLite, table and column checks are skipped and the response says so (`verification.schema_checked: false`).
+- **Inputs are not rewritten.** The sanitiser normalises whitespace and runaway repeated letters, and leaves digits alone, so `1000000` reaches the model intact.
+- **Upstream failures are typed.** Authentication, rate-limit, timeout and not-found errors map to distinct messages and a `502`; the client has a 60 s timeout and bounded retries.
+
+## API
+
+`POST /generate` with `{"schema": "CREATE TABLE …", "question": "…"}`
+
+```json
+{
+  "success": true,
+  "sql": "SELECT name FROM customers WHERE country = 'DE';",
+  "reasoning": "1. …",
+  "answer": "Lists the names of customers located in Germany.",
+  "verification": {"is_valid": true, "corrections_made": 0, "notes": [], "schema_checked": true},
+  "disclaimer": "…"
+}
+```
+
+| Status | Meaning |
+| --- | --- |
+| `400` | Malformed body, blocked input (`security_blocked: true`), or generated SQL rejected as not read-only |
+| `413` | Input over the length limit |
+| `502` | Model API unavailable, rate limited, or timed out |
+
+`GET /health` is a liveness probe.
+
+## Evaluation harness
+
+`benchmarks/` evaluates the pipeline on the Spider dataset with three independent scorers:
+
+| Metric | Protocol |
+| --- | --- |
+| Text match | Quote-aware comparison: quoted text and identifiers keep their case, whitespace and delimiters; comments are stripped only outside quotes (protocol v2) |
+| Execution agreement | Read-only SQLite (`mode=ro`, `query_only`, an authorizer that rejects DDL/DML, transactions, `ATTACH` and `PRAGMA`); typed and order-aware result comparison; a progress-handler deadline per query; row and byte caps (protocol v2, see [benchmarks/EXECUTION-PROTOCOL.md](benchmarks/EXECUTION-PROTOCOL.md)) |
+| LLM judge | Semantic equivalence, with exact text matches short-circuited |
+
+```bash
+uv run python benchmarks/download_spider.py
+uv run python benchmarks/run_benchmark.py --num-samples 100 --llm-judge \
+  --execution --databases-dir benchmarks/spider/database
+```
+
+Reports record the protocol versions used for each metric.
+
+## Quality gates
+
+CI runs `ruff` and the test suite. The 105 tests run offline with a scripted stand-in for the model, and cover the read-only guard (allowed and rejected statements, CTE-hidden DML, stacked statements), schema validation (unknown and ambiguous columns, CTEs, dialect fallbacks, authorizer behaviour), the correction loop and its budget, request validation and error mapping in the Flask app, the injection filter, the text normaliser and the execution evaluator.
+
+```bash
+uv sync
+uv run ruff check . && uv run pytest -q
+```
 
 ## Setup
 
-**This project uses [uv](https://docs.astral.sh/uv/) for local development.** Dependencies are managed via `pyproject.toml` and `uv.lock`. A `requirements.txt` is included for Vercel deployment so `pip install` on Linux fetches the correct binary wheels (e.g. for `pydantic_core`).
-
-1. **Install dependencies:**
-
-   ```bash
-   uv sync
-   ```
-
-2. **Configure Z.AI API key:**
-
-   - Get your API key from: https://z.ai
-   - Create a `.env` file:
-     ```
-     ZAI_API_KEY=your-Z.AI-api-key
-     ```
-
-3. **Run the application:**
-
-   ```bash
-   uv run python app.py
-   ```
-
----
-
-## Benchmarking
-
-Built-in benchmark suite based on the Spider dataset for comprehensive evaluation.
-
-### Setup
-
 ```bash
-# Download Spider dataset
-uv run python benchmarks/download_spider.py
+uv sync
+echo "ZAI_API_KEY=your-key" > .env      # key from https://z.ai
+uv run python app.py                    # http://localhost:5000
 ```
 
-### Running Benchmarks
+Optional environment: `MODEL_NAME`, `ZAI_BASE_URL`, `LLM_TIMEOUT_S`, `FLASK_DEBUG=1`, `PORT`. A `requirements.txt` is included so Vercel installs Linux wheels.
 
-```bash
-# Basic benchmark (100 samples)
-uv run python benchmarks/run_benchmark.py
-
-# With semantic evaluation
-uv run python benchmarks/run_benchmark.py --llm-judge
-
-# With execution accuracy (requires Spider databases)
-uv run python benchmarks/run_benchmark.py \
-  --execution \
-  --databases-dir benchmarks/spider/database
-
-# Custom sample size
-uv run python benchmarks/run_benchmark.py --num-samples 50
-```
-
-### Evaluation Metrics
-
-| Metric                 | Description                                     |
-| ---------------------- | ----------------------------------------------- |
-| **Exact Match**        | Local quote-aware token agreement; not official Spider exact-set scoring |
-| **Execution Accuracy** | Typed/order-aware result agreement on the evaluated SQLite database |
-| **LLM Judge**          | Model judgment, with exact-text matches short-circuited as matches |
-| **SQL-type Recognition** | `sqlparse` recognizes a statement type; not full syntax validation (legacy JSON field: `valid_sql_rate`) |
-
-### Sample Output
-
-The following shows the output format. These numbers have not been reproduced with the current execution/text protocols and should not be presented as a current benchmark result.
+## Layout
 
 ```
-============================================================
-BENCHMARK RESULTS (100 samples)
-============================================================
-  Exact Match:         32.00%
-  LLM Judge Match:     45.71%
-  Execution Match:     78.00%
-  SQL-type Recognition: 85.00%
-  Avg Latency:         3,124ms
-============================================================
+app.py                  Flask API and static serving
+config.py               settings and prompts
+security.py             injection filter, output validator
+pipeline/
+  core.py               orchestration shared by the app and benchmarks
+  schema_processor.py   DDL parsing and prompt rendering
+  reasoning.py          chain-of-thought planning
+  sql_generator.py      generation and extraction
+  sql_guard.py          read-only enforcement
+  schema_check.py       schema-grounded validation
+  verifier.py           validate and correct loop
+  answer_generator.py   plain-English explanation
+benchmarks/             Spider evaluation (text, execution, judge)
+tests/                  offline test suite
 ```
-
-### Benchmark Structure
-
-```
-benchmarks/
-├── run_benchmark.py        # CLI entry point
-├── spider_benchmark.py     # Main runner
-├── download_spider.py      # Dataset download
-├── core/
-│   ├── results.py          # Result models
-│   ├── data_loader.py      # Spider data loading
-│   └── normalizer.py       # SQL normalization
-└── evaluators/
-    ├── exact_match.py      # String matching
-    ├── execution.py        # Database execution
-    └── llm_judge.py        # Semantic evaluation
-```
-
-## Tech Stack
-
-- **Backend:** Python, Flask
-- **LLM:** glm-4.7-flash (via Z.AI API, OpenAI SDK compatible)
-- **SQL Parsing:** sqlparse
-- **Frontend:** Vanilla HTML/CSS/JavaScript
-- **Security:** Multi-layer prompt injection detection
-
-## Project Structure
-
-```
-├── app.py                  # Flask application entry point
-├── config.py               # Configuration management
-├── security.py             # Input validation & sanitization
-├── pipeline/
-│   ├── core.py             # Pipeline orchestration
-│   ├── schema_processor.py # Schema parsing
-│   ├── reasoning.py        # Chain-of-thought reasoning
-│   ├── sql_generator.py    # SQL generation
-│   ├── verifier.py         # Validation & correction
-│   └── answer_generator.py # Natural language explanation
-├── benchmarks/             # Evaluation framework
-├── tests/                  # Unit tests
-├── utils/
-│   └── openai_client.py      # OpenAI SDK client for Z.AI API
-├── templates/
-│   └── index.html          # Web interface
-└── static/
-    └── styles.css          # UI styling
-```
-
-## Why No SQL Execution in UI?
-
-We intentionally designed this as a **query generation** tool rather than an execution engine:
-
-1. **Security** - Executing arbitrary SQL poses significant risks
-2. **Flexibility** - Users can review/modify SQL before running on their databases
-3. **Database Agnostic** - Works with any SQL dialect without needing connections
-4. **Educational Focus** - Transparent reasoning helps users understand SQL
-
-The SQLite execution evaluator now uses a versioned, read-only result-agreement protocol with an actual query progress deadline and typed/order-aware results. It is a local diagnostic rather than official Spider scoring; see [the execution protocol](benchmarks/EXECUTION-PROTOCOL.md) for limits, comparison rules, and offline fixture tests.
-
-Text matching has its own v2 protocol: quoted text and identifiers retain their case, whitespace and delimiters; comment removal applies only outside quotes. Benchmark summaries identify both protocols separately. Historical exact-match scores and judge shortcuts need rescoring of saved predictions before comparison. Offline text checks: `python -m unittest discover -s tests -p test_normalizer.py -v`.
