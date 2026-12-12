@@ -5,8 +5,10 @@ The core pipeline logic used by both the Flask app and benchmarks.
 This ensures consistent behavior across all execution paths.
 """
 
+import logging
 from dataclasses import dataclass
-from typing import Optional
+
+from utils.openai_client import LLMError
 
 from pipeline.schema_processor import format_schema_for_prompt
 from pipeline.reasoning import plan_query
@@ -14,6 +16,8 @@ from pipeline.sql_generator import generate_sql, format_sql
 from pipeline.verifier import verify_and_correct
 from pipeline.answer_generator import generate_answer
 from security import SecureLLMPipeline, SQL_SAFETY_DISCLAIMER
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -29,7 +33,9 @@ class PipelineResult:
     error: str = ""
     security_blocked: bool = False
     disclaimer: str = SQL_SAFETY_DISCLAIMER
-    
+    schema_checked: bool = True
+    upstream_error: bool = False
+
     def __post_init__(self):
         if self.verification_notes is None:
             self.verification_notes = []
@@ -117,13 +123,17 @@ class NL2SQLPipeline:
             
             # Step 5: Verify and correct SQL
             verification = verify_and_correct(sql, question, schema)
-            
-            # Format the final SQL
+
+            if not verification.read_only:
+                return PipelineResult(
+                    success=False,
+                    error="The generated query was rejected because it is not a read-only SELECT.",
+                    security_blocked=True,
+                    reasoning=reasoning,
+                )
+
             final_sql = format_sql(verification.sql)
-            
-            # Security: Validate final SQL output
-            final_sql = self.security.validate_output(final_sql)
-            
+
             # Step 6: Generate human-readable answer (optional)
             answer = ""
             if include_answer:
@@ -138,14 +148,15 @@ class NL2SQLPipeline:
                 answer=answer,
                 is_valid=verification.is_valid,
                 corrections_made=verification.corrections_made,
-                verification_notes=verification.errors
+                verification_notes=verification.errors,
+                schema_checked=verification.schema_checked,
             )
-            
-        except Exception as e:
-            return PipelineResult(
-                success=False,
-                error=str(e)
-            )
+
+        except LLMError as e:
+            return PipelineResult(success=False, error=str(e), upstream_error=True)
+        except Exception:
+            logger.exception("Pipeline failed")
+            return PipelineResult(success=False, error="The query could not be generated.")
     
     def generate_sql_only(self, question: str, schema: str) -> str:
         """
