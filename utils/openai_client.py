@@ -1,95 +1,68 @@
-"""
-OpenAI SDK Client for Z.AI API
+"""OpenAI-SDK client for the Z.AI chat completions endpoint."""
 
-Wrapper for OpenAI SDK compatible with Z.AI's API endpoint.
-Uses glm-4.7-flash model via Z.AI's OpenAI-compatible API.
-"""
-
+import openai
 from openai import OpenAI
-from config import ZAI_API_KEY, MODEL_NAME, MAX_NEW_TOKENS, TEMPERATURE
+
+from config import (
+    LLM_TIMEOUT_S,
+    MAX_NEW_TOKENS,
+    MODEL_NAME,
+    TEMPERATURE,
+    ZAI_API_KEY,
+    ZAI_BASE_URL,
+)
+
+
+class LLMError(ValueError):
+    """A model call failed in a way the caller can show to the user."""
 
 
 class OpenAIClient:
-    """Client for Z.AI API using OpenAI SDK."""
-    
     def __init__(self):
         if not ZAI_API_KEY:
-            raise ValueError(
-                "Z.AI API key not found!\n"
-                "Please add your API key to the .env file:\n"
-                "ZAI_API_KEY=your-Z.AI-api-key\n\n"
-                "Get your API key from: https://z.ai"
-            )
-        
+            raise LLMError("ZAI_API_KEY is not set. Add it to the .env file (get a key at https://z.ai).")
         self.client = OpenAI(
-            api_key=ZAI_API_KEY,
-            base_url="https://api.z.ai/api/paas/v4/",
+            api_key=ZAI_API_KEY, base_url=ZAI_BASE_URL, timeout=LLM_TIMEOUT_S, max_retries=2
         )
         self.model = MODEL_NAME
-    
+
     def generate_text(
         self,
         prompt: str,
         max_tokens: int = MAX_NEW_TOKENS,
         temperature: float = TEMPERATURE,
-        system_prompt: str = None
+        system_prompt: str | None = None,
     ) -> str:
-        """
-        Generate text using the Z.AI API via OpenAI SDK.
-        
-        Args:
-            prompt: The input prompt for generation
-            max_tokens: Maximum number of tokens to generate
-            temperature: Sampling temperature (lower = more deterministic)
-            system_prompt: Optional system prompt to set context
-            
-        Returns:
-            Generated text response
-        """
+        messages = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": prompt})
+
         try:
-            messages = []
-            
-            # Add system prompt if provided
-            if system_prompt:
-                messages.append({"role": "system", "content": system_prompt})
-            
-            # Add user prompt
-            messages.append({"role": "user", "content": prompt})
-            
             response = self.client.chat.completions.create(
-                model=self.model,
-                messages=messages,
-                max_tokens=max_tokens,
-                temperature=temperature
+                model=self.model, messages=messages, max_tokens=max_tokens, temperature=temperature
             )
-            
-            return response.choices[0].message.content
-            
-        except Exception as e:
-            error_msg = str(e)
-            if "401" in error_msg or "unauthorized" in error_msg.lower():
-                raise ValueError(
-                    "Invalid Z.AI API key. "
-                    "Please check your API key in the .env file."
-                )
-            elif "rate" in error_msg.lower() or "429" in error_msg:
-                raise ValueError(
-                    "Rate limit exceeded. Please wait a moment and try again."
-                )
-            elif "404" in error_msg or "not found" in error_msg.lower():
-                raise ValueError(
-                    f"Model '{self.model}' not found. "
-                    "Please check your model name in the .env file."
-                )
-            else:
-                raise ValueError(f"API Error: {error_msg}")
+        except openai.AuthenticationError as exc:
+            raise LLMError("The Z.AI API key was rejected. Check ZAI_API_KEY.") from exc
+        except openai.RateLimitError as exc:
+            raise LLMError("Rate limit exceeded. Please wait a moment and try again.") from exc
+        except openai.NotFoundError as exc:
+            raise LLMError(f"Model '{self.model}' was not found. Check MODEL_NAME.") from exc
+        except openai.APITimeoutError as exc:
+            raise LLMError("The model timed out. Please try again.") from exc
+        except openai.APIError as exc:
+            raise LLMError(f"The model API returned an error: {exc.__class__.__name__}.") from exc
+
+        content = response.choices[0].message.content if response.choices else None
+        if not content or not content.strip():
+            raise LLMError("The model returned an empty response.")
+        return content
 
 
-# Singleton instance
 _client = None
 
+
 def get_client() -> OpenAIClient:
-    """Get or create the OpenAI client singleton."""
     global _client
     if _client is None:
         _client = OpenAIClient()

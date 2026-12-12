@@ -13,6 +13,8 @@ ZAI_API_KEY = os.getenv("ZAI_API_KEY", "")
 # Model Configuration
 
 MODEL_NAME = os.getenv("MODEL_NAME", "glm-4.7-flash")
+ZAI_BASE_URL = os.getenv("ZAI_BASE_URL", "https://api.z.ai/api/paas/v4/")
+LLM_TIMEOUT_S = float(os.getenv("LLM_TIMEOUT_S", "60"))
 
 
 
