@@ -7,7 +7,9 @@ This ensures consistent behavior across all execution paths.
 
 import logging
 from dataclasses import dataclass
+from typing import Optional
 
+from config import SUPPORTED_DIALECTS
 from utils.openai_client import LLMError
 
 from pipeline.schema_processor import format_schema_for_prompt
@@ -53,20 +55,23 @@ class NL2SQLPipeline:
     This ensures identical behavior across all execution contexts.
     """
     
-    def __init__(self, enable_security_logging: bool = False):
+    def __init__(self, enable_security_logging: bool = False, use_reasoning: bool = True):
         """
         Initialize the pipeline.
         
         Args:
             enable_security_logging: Whether to log security events
+            use_reasoning: Plan before generating SQL; disabled only for benchmark ablations
         """
+        self.use_reasoning = use_reasoning
         self.security = SecureLLMPipeline(enable_logging=enable_security_logging)
     
     def generate(
         self,
         question: str,
         schema: str,
-        include_answer: bool = True
+        include_answer: bool = True,
+        dialect: Optional[str] = None,
     ) -> PipelineResult:
         """
         Run the full NL2SQL pipeline.
@@ -75,6 +80,7 @@ class NL2SQLPipeline:
             question: Natural language question
             schema: Database schema (CREATE TABLE statements)
             include_answer: Whether to generate human-readable answer
+            dialect: Target SQL dialect (a key of SUPPORTED_DIALECTS), or None to leave it open
             
         Returns:
             PipelineResult with SQL, reasoning, and metadata
@@ -92,6 +98,12 @@ class NL2SQLPipeline:
                 error="Please provide a question"
             )
         
+        if dialect is not None and dialect not in SUPPORTED_DIALECTS:
+            return PipelineResult(
+                success=False,
+                error=f"Unsupported dialect. Choose one of: {', '.join(SUPPORTED_DIALECTS)}."
+            )
+
         question = question.strip()
         schema = schema.strip()
         
@@ -110,20 +122,27 @@ class NL2SQLPipeline:
         
         try:
             # Step 2: Process and format the schema
-            formatted_schema = format_schema_for_prompt(schema)
+            formatted_schema = format_schema_for_prompt(schema, dialect)
             
             # Step 3: Generate chain-of-thought reasoning
-            reasoning = plan_query(question, formatted_schema)
-            
-            # Security: Validate LLM output for leakage
-            reasoning = self.security.validate_output(reasoning)
-            
+            plan = plan_query(question, formatted_schema) if self.use_reasoning else ""
+
+            # Security: the leakage filter applies to what the user sees. Generation gets the
+            # original plan, or a filtered one would silently replace it with a refusal.
+            reasoning = self.security.validate_output(plan)
+
             # Step 4: Generate SQL based on reasoning
-            sql = generate_sql(question, formatted_schema, reasoning)
+            sql = generate_sql(question, formatted_schema, plan, dialect)
             
             # Step 5: Verify and correct SQL
-            verification = verify_and_correct(sql, question, schema)
+            verification = verify_and_correct(sql, question, schema, dialect)
 
+            if not verification.parseable:
+                return PipelineResult(
+                    success=False,
+                    error="The model did not produce SQL that could be parsed, so nothing was returned.",
+                    reasoning=reasoning,
+                )
             if not verification.read_only:
                 return PipelineResult(
                     success=False,
@@ -137,7 +156,7 @@ class NL2SQLPipeline:
             # Step 6: Generate human-readable answer (optional)
             answer = ""
             if include_answer:
-                answer = generate_answer(question, final_sql, reasoning)
+                answer = generate_answer(question, final_sql, plan)
                 # Security: Validate answer output
                 answer = self.security.validate_output(answer)
             
@@ -173,23 +192,12 @@ class NL2SQLPipeline:
             Generated SQL string
             
         Raises:
-            ValueError: If generation fails
+            LLMError: If the model API failed
+            ValueError: If generation fails for any other reason
         """
         result = self.generate(question, schema, include_answer=False)
         
         if not result.success:
-            raise ValueError(result.error)
+            raise (LLMError if result.upstream_error else ValueError)(result.error)
         
         return result.sql
-
-
-# Singleton instance for convenience
-_default_pipeline = None
-
-
-def get_pipeline(enable_security_logging: bool = False) -> NL2SQLPipeline:
-    """Get the pipeline instance."""
-    global _default_pipeline
-    if _default_pipeline is None:
-        _default_pipeline = NL2SQLPipeline(enable_security_logging)
-    return _default_pipeline

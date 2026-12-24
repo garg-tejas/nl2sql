@@ -36,28 +36,3 @@ def plan_query(question: str, formatted_schema: str) -> str:
     reasoning = client.generate_text(prompt)
     
     return reasoning
-
-
-def extract_reasoning_steps(reasoning_text: str) -> list:
-    """
-    Parse the reasoning text into individual steps.
-    
-    Args:
-        reasoning_text: Raw reasoning from LLM
-        
-    Returns:
-        List of reasoning steps
-    """
-    steps = []
-    lines = reasoning_text.strip().split('\n')
-    
-    for line in lines:
-        line = line.strip()
-        # Match numbered steps or bullet points
-        if line and (line[0].isdigit() or line.startswith('-') or line.startswith('•')):
-            # Clean up the step
-            clean_step = line.lstrip('0123456789.-•) ').strip()
-            if clean_step:
-                steps.append(clean_step)
-    
-    return steps if steps else [reasoning_text]

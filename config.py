@@ -24,6 +24,9 @@ TEMPERATURE = 0.1  # Low temperature for more deterministic SQL generation
 # Verification Settings
 MAX_CORRECTION_ATTEMPTS = 3
 
+# Dialects a caller may target; the value is the name used in the prompt.
+SUPPORTED_DIALECTS = {"sqlite": "SQLite", "postgres": "PostgreSQL", "mysql": "MySQL", "tsql": "SQL Server (T-SQL)"}
+
 # Security Configuration
 MAX_INPUT_LENGTH = 10000  # Maximum characters for user input
 MAX_OUTPUT_LENGTH = 10000  # Maximum characters for LLM response
@@ -82,7 +85,7 @@ Question: {question}
 Reasoning:
 {reasoning}
 
-Generate ONLY the SQL query without any explanation. The query should be syntactically correct, efficient, and MUST be a SELECT query."""
+{dialect_hint}Generate ONLY the SQL query without any explanation. The query should be syntactically correct, efficient, and MUST be a SELECT query."""
 
 SQL_CORRECTION_PROMPT = """The following SQL query has an error. Please fix it.
 
@@ -96,7 +99,7 @@ Faulty SQL:
 
 Error: {error}
 
-Provide ONLY the corrected SQL query."""
+{dialect_hint}Provide ONLY the corrected SQL query."""
 
 ANSWER_GENERATION_PROMPT = """Based on the user's question and the generated SQL query, provide a clear, human-readable explanation of what this query does.
 
@@ -114,3 +117,8 @@ Write a concise 2-3 sentence explanation that:
 3. Describes what the user will see in the results
 
 Be direct and clear. Do not include any code or technical jargon."""
+
+
+def dialect_hint(dialect: str | None) -> str:
+    """Prompt line naming the target dialect, or nothing when the caller did not choose one."""
+    return f"Target SQL dialect: {SUPPORTED_DIALECTS[dialect]}.\n\n" if dialect else ""

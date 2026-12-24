@@ -1,16 +1,25 @@
 """Schema-grounded validation: resolve a query's tables and columns against the user's DDL.
 
 The DDL is loaded into an in-memory SQLite database and the query is planned with EXPLAIN
-(never executed). Only resolution errors (unknown table/column, ambiguous column) are
-reported: other SQLite errors are often just dialect differences and must not trigger
-"corrections" of valid MySQL/Postgres SQL.
+(never executed). When SQLite cannot decide because the query uses another dialect, or
+blames a column that is really dialect syntax (CURRENT_USER, DATEDIFF(day, ...)), sqlglot's
+dialect-aware name resolver gives the second opinion.
+
+Only resolution errors (unknown table/column, ambiguous column) are reported: other SQLite
+errors are often just dialect differences and must not trigger "corrections" of valid SQL.
 """
 
 import re
 import sqlite3
-from typing import List, Optional
+from typing import Dict, List, Optional
 
+import sqlglot
 import sqlparse
+from sqlglot import exp
+from sqlglot.optimizer.qualify import qualify
+from sqlglot.optimizer.scope import traverse_scope
+
+from pipeline.schema_processor import DDL_DIALECTS, TableInfo, create_table_statements, parse_table
 
 _RESOLUTION_ERROR = re.compile(r"no such (table|column)|ambiguous column name", re.IGNORECASE)
 
@@ -41,10 +50,14 @@ def _allow(ops, catalog_writes=False):
 class SchemaDB:
     """An in-memory stand-in for the user's database; holds structure only."""
 
-    def __init__(self, conn: sqlite3.Connection, tables: int, expected_tables: int):
+    def __init__(self, conn: sqlite3.Connection, dialect: Optional[str] = None):
         self.conn = conn
-        self.tables = tables
-        self.expected_tables = expected_tables
+        self.dialect = dialect
+        self.tables = 0
+        self.expected_tables = 0
+        self.has_views = False
+        self.columns: Dict[str, Dict[str, str]] = {}  # what the sqlglot resolver sees
+        self.qualifiers = set()
 
     @property
     def complete(self) -> bool:
@@ -55,23 +68,42 @@ class SchemaDB:
         self.conn.close()
 
 
-def build_schema_db(schema_text: str) -> SchemaDB:
+def _portable_ddl(table: TableInfo) -> str:
+    """The same table and column names as plain SQLite DDL, without dialect-specific types."""
+
+    def quoted(name: str) -> str:
+        return '"' + name.replace('"', '""') + '"'
+
+    return f"CREATE TABLE {quoted(table.name)} ({', '.join(quoted(c['name']) for c in table.columns)})"
+
+
+def build_schema_db(schema_text: str, dialect: Optional[str] = None) -> SchemaDB:
     conn = sqlite3.connect(":memory:")
     conn.set_authorizer(_allow(_DDL_OPS, catalog_writes=True))
-    created = expected = 0
-    for statement in sqlparse.split(schema_text or ""):
-        text = statement.strip()
-        if not re.match(r"CREATE\b", text, re.IGNORECASE):
-            continue
-        is_table = bool(re.match(r"CREATE\s+(?:TEMP(?:ORARY)?\s+)?TABLE\b", text, re.IGNORECASE))
-        expected += is_table
+    db = SchemaDB(conn, dialect)
+
+    def load(statement: str) -> bool:
         try:
-            conn.execute(text)
-            created += is_table
+            conn.execute(statement)
+            return True
         except sqlite3.Error:
-            continue
+            return False
+
+    for statement in create_table_statements(schema_text):
+        db.expected_tables += 1
+        table = parse_table(statement, dialect)
+        # MySQL, Postgres and SQL Server DDL that SQLite rejects is reloaded as names only.
+        if load(statement) or (table and load(_portable_ddl(table))):
+            db.tables += 1
+        if table:
+            db.columns[table.name.lower()] = {c["name"].lower(): "text" for c in table.columns}
+            if table.qualifier:
+                db.qualifiers.add(table.qualifier.lower())
+    for statement in sqlparse.split(schema_text or ""):
+        if re.match(r"\s*CREATE\s+(?:TEMP(?:ORARY)?\s+)?VIEW\b", statement, re.IGNORECASE):
+            db.has_views = load(statement) or db.has_views
     conn.set_authorizer(_allow(_QUERY_OPS))
-    return SchemaDB(conn, created, expected)
+    return db
 
 
 def resolution_errors(db: SchemaDB, sql: str) -> List[str]:
@@ -82,10 +114,81 @@ def resolution_errors(db: SchemaDB, sql: str) -> List[str]:
         db.conn.execute("EXPLAIN " + sql.strip().rstrip(";"))
     except sqlite3.Error as exc:
         message = str(exc)
-        return [message] if _RESOLUTION_ERROR.search(message) else []
+        second_opinion = _resolve_with_sqlglot(db, sql)
+        if _RESOLUTION_ERROR.search(message) and second_opinion != []:
+            return [message]
+        return second_opinion or []
+    return _literal_projections(db, sql)
+
+
+def _literal_projections(db: SchemaDB, sql: str) -> List[str]:
+    """Catch SELECT "salary" where no such column exists.
+
+    SQLite silently reads an unknown double-quoted name as a string, so the planner accepts a
+    query that would return the word "salary" on every row (and that Postgres would reject).
+    Only selected columns are examined: country = "DE" is a common, working way to write a value.
+    """
+    if '"' not in sql or db.dialect == "mysql" or db.has_views or len(db.columns) != db.expected_tables:
+        return []
+    try:
+        tree = sqlglot.parse_one(sql, read="sqlite")
+    except (sqlglot.errors.ParseError, sqlglot.errors.TokenError, RecursionError):
+        return []
+    known = {name for table in db.columns.values() for name in table}
+    known.update(alias.alias.lower() for alias in tree.find_all(exp.Alias))
+    known.update(column.name.lower() for alias in tree.find_all(exp.TableAlias) for column in alias.columns)
+    for select in tree.find_all(exp.Select):
+        for projection in select.expressions:
+            column = projection.unalias()
+            if isinstance(column, exp.AggFunc):
+                column = column.this
+            if (
+                isinstance(column, exp.Column)
+                and not column.table
+                and column.this.args.get("quoted")
+                and column.name.lower() not in known
+            ):
+                return [f"no such column: {column.name}"]
     return []
 
 
-def first_error(db: SchemaDB, sql: str) -> Optional[str]:
-    errors = resolution_errors(db, sql)
-    return errors[0] if errors else None
+def _resolve_with_sqlglot(db: SchemaDB, sql: str) -> Optional[List[str]]:
+    """[] if some dialect resolves every name, the errors if none does, None if undecidable."""
+    if db.has_views or len(db.columns) != db.expected_tables:
+        return None
+    first_errors = None
+    for dialect in (db.dialect,) if db.dialect else DDL_DIALECTS:
+        try:
+            tree = sqlglot.parse_one(sql, read=dialect)
+            if not isinstance(tree, exp.Query):
+                continue
+            errors = _unresolved_names(db, tree, dialect)
+        except (sqlglot.errors.ParseError, sqlglot.errors.TokenError, RecursionError):
+            continue
+        if not errors:
+            return []
+        first_errors = first_errors or errors
+    return first_errors
+
+
+def _unresolved_names(db: SchemaDB, tree: exp.Query, dialect: str) -> List[str]:
+    for identifier in tree.find_all(exp.Identifier):
+        identifier.set("this", identifier.name.lower())
+        identifier.set("quoted", False)
+    for node in tree.find_all(exp.Table, exp.Column):
+        if node.args.get("db") and node.text("db") in db.qualifiers:
+            node.set("db", None)
+
+    for scope in traverse_scope(tree):
+        for source in scope.sources.values():
+            if (
+                isinstance(source, exp.Table)
+                and isinstance(source.this, exp.Identifier)
+                and (source.args.get("db") or source.name not in db.columns)
+            ):
+                return [f"no such table: {source.sql()}"]
+    try:
+        qualify(tree, schema=db.columns, dialect=dialect, quote_identifiers=False)
+    except sqlglot.errors.OptimizeError as exc:
+        return [re.sub(r"\s*Line: \d+, Col: \d+.*", "", str(exc), flags=re.DOTALL).strip()]
+    return []

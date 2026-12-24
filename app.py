@@ -30,7 +30,7 @@ def index():
 
 @app.route("/generate", methods=["POST"])
 def generate():
-    """Body: {"schema": CREATE TABLE statements, "question": natural language}."""
+    """Body: {"schema": CREATE TABLE statements, "question": natural language, "dialect": optional}."""
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return _error("Request body must be a JSON object.", 400)
@@ -38,10 +38,13 @@ def generate():
     schema, question = data.get("schema", ""), data.get("question", "")
     if not isinstance(schema, str) or not isinstance(question, str):
         return _error("'schema' and 'question' must be strings.", 400)
+    dialect = data.get("dialect") or None
+    if dialect is not None and not isinstance(dialect, str):
+        return _error("'dialect' must be a string.", 400)
     if len(schema) > MAX_INPUT_LENGTH or len(question) > MAX_INPUT_LENGTH:
         return _error(f"Inputs are limited to {MAX_INPUT_LENGTH} characters.", 413)
 
-    result = pipeline.generate(question, schema, include_answer=True)
+    result = pipeline.generate(question, schema, include_answer=True, dialect=dialect)
     if not result.success:
         if result.upstream_error:
             return _error(result.error, 502)

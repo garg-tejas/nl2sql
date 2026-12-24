@@ -88,11 +88,76 @@ def test_sql_with_filter_like_text_is_returned_intact(llm):
 
 
 def test_dialect_schema_is_not_second_guessed(llm):
-    schema = SCHEMA + "CREATE TABLE audit (id INT AUTO_INCREMENT PRIMARY KEY, payload JSON) ENGINE=InnoDB;"
+    schema = SCHEMA + "CREATE TABLE audit PARTITION OF events FOR VALUES IN (1);"
     llm(FakeLLM("SELECT payload FROM audit"))
     result = NL2SQLPipeline().generate("Audit payloads", schema)
     assert result.success and result.is_valid and not result.schema_checked
     assert result.corrections_made == 0
+
+
+def test_mysql_schema_is_checked_and_corrected(llm):
+    schema = "CREATE TABLE audit (id INT AUTO_INCREMENT PRIMARY KEY, payload JSON) ENGINE=InnoDB;"
+    llm(FakeLLM("SELECT body FROM audit", corrections=["SELECT payload FROM audit"]))
+    result = NL2SQLPipeline().generate("Audit payloads", schema)
+    assert result.schema_checked and result.is_valid and result.corrections_made == 1
+
+
+def test_table_name_case_survives_formatting(llm):
+    llm(FakeLLM("SELECT id FROM Audit"))
+    result = NL2SQLPipeline().generate("Audit ids", "CREATE TABLE Audit (id INTEGER);")
+    assert "Audit" in result.sql
+
+
+def test_syntax_errors_are_corrected(llm):
+    llm(FakeLLM("SELECT name FROM customers WHERE", corrections=["SELECT name FROM customers"]))
+    result = NL2SQLPipeline().generate("Customer names?", SCHEMA)
+    assert result.success and result.is_valid and result.corrections_made == 1
+    assert any("syntax error" in note for note in result.verification_notes)
+
+
+def test_sql_that_never_parses_is_withheld_but_not_called_an_attack(llm):
+    broken = "SELECT name FROM customers WHERE"
+    llm(FakeLLM(broken, corrections=[broken] * 3))
+    result = NL2SQLPipeline().generate("Customer names?", SCHEMA)
+    assert not result.success and not result.sql and not result.security_blocked
+    assert "parsed" in result.error
+
+
+def test_plan_mentioning_a_password_column_still_reaches_generation(llm, monkeypatch):
+    plan = "1. Use users. 2. Filter where password = NULL."
+    prompts = []
+
+    class Recorder(FakeLLM):
+        def generate_text(self, prompt, **kwargs):
+            prompts.append(prompt)
+            return plan if "break down the query" in prompt else super().generate_text(prompt, **kwargs)
+
+    llm(Recorder("SELECT id FROM users"))
+    result = NL2SQLPipeline().generate("Users without a password", "CREATE TABLE users (id INTEGER, password TEXT);")
+    assert result.success
+    assert plan in next(p for p in prompts if "Generate a SQL query" in p)
+    assert plan not in result.reasoning  # still filtered for display
+
+
+def test_dialect_reaches_the_prompts_and_is_validated(llm):
+    prompts = []
+
+    class Recorder(FakeLLM):
+        def generate_text(self, prompt, **kwargs):
+            prompts.append(prompt)
+            return super().generate_text(prompt, **kwargs)
+
+    llm(Recorder("SELECT nme FROM customers", corrections=["SELECT name FROM customers"]))
+    assert NL2SQLPipeline().generate("Names?", SCHEMA, dialect="postgres").success
+    assert sum("Target SQL dialect: PostgreSQL" in p for p in prompts) == 2  # generation and correction
+    refused = NL2SQLPipeline().generate("Names?", SCHEMA, dialect="cobol")
+    assert not refused.success and "Unsupported dialect" in refused.error
+
+
+def test_ablation_skips_only_the_planning_call(llm):
+    fake = llm(FakeLLM("SELECT name FROM customers"))
+    assert NL2SQLPipeline(use_reasoning=False).generate("Names?", SCHEMA).success
+    assert fake.calls == ["sql", "answer"]
 
 
 def test_llm_failure_is_reported_as_upstream_error(monkeypatch):
@@ -127,7 +192,9 @@ def test_generate_endpoint_success(client):
     assert body["verification"]["schema_checked"] is True
 
 
-@pytest.mark.parametrize("payload", [None, [], {"schema": 1, "question": "x"}, {"schema": SCHEMA, "question": ["x"]}])
+@pytest.mark.parametrize("payload", [None, [], {"schema": 1, "question": "x"}, {"schema": SCHEMA, "question": ["x"]},
+                                     {"schema": SCHEMA, "question": "x", "dialect": 5},
+                                     {"schema": SCHEMA, "question": "x", "dialect": "cobol"}])
 def test_generate_rejects_malformed_bodies(client, payload):
     res = client.post("/generate", json=payload) if payload is not None else client.post("/generate", data="nope")
     assert res.status_code == 400 and res.get_json()["success"] is False

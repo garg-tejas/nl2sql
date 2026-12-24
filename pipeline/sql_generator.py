@@ -5,11 +5,14 @@ Generates SQL queries from natural language questions using LLM.
 """
 
 import re
-from config import SQL_GENERATION_PROMPT
+
+import sqlparse
+
+from config import SQL_GENERATION_PROMPT, dialect_hint
 from utils.openai_client import get_client
 
 
-def generate_sql(question: str, formatted_schema: str, reasoning: str) -> str:
+def generate_sql(question: str, formatted_schema: str, reasoning: str, dialect: str | None = None) -> str:
     """
     Generate a SQL query based on the question, schema, and reasoning.
     
@@ -17,6 +20,7 @@ def generate_sql(question: str, formatted_schema: str, reasoning: str) -> str:
         question: Natural language question
         formatted_schema: Formatted database schema
         reasoning: Chain-of-thought reasoning steps
+        dialect: Target SQL dialect, if the caller chose one
         
     Returns:
         Generated SQL query
@@ -26,7 +30,8 @@ def generate_sql(question: str, formatted_schema: str, reasoning: str) -> str:
     prompt = SQL_GENERATION_PROMPT.format(
         schema=formatted_schema,
         question=question,
-        reasoning=reasoning
+        reasoning=reasoning,
+        dialect_hint=dialect_hint(dialect),
     )
     
     response = client.generate_text(prompt)
@@ -37,72 +42,50 @@ def generate_sql(question: str, formatted_schema: str, reasoning: str) -> str:
     return sql
 
 
+_FENCED = re.compile(r"```[ \t]*[\w+-]*[ \t]*\n?(.*?)(?:```|\Z)", re.DOTALL)
+_THINKING = re.compile(r"<think>.*?(?:</think>|\Z)", re.DOTALL | re.IGNORECASE)
+# "WITH" must introduce a CTE, so prose such as "With this approach ..." is not taken for SQL.
+_SQL_START = re.compile(
+    r"""^[ \t]*(?:\(\s*)*(?:
+        WITH\s+(?:RECURSIVE\s+)?["`\[]?\w+["`\]]?\s*(?:\([^)]*\)\s*)?AS\b
+        | (?:SELECT|INSERT|UPDATE|DELETE|CREATE|ALTER|DROP)\b
+    )""",
+    re.IGNORECASE | re.MULTILINE | re.VERBOSE,
+)
+_STATEMENT = re.compile(
+    r"(?:--|/\*|\(|(?:SELECT|WITH|INSERT|UPDATE|DELETE|MERGE|CREATE|ALTER|DROP|TRUNCATE|GRANT|REVOKE|"
+    r"COPY|CALL|EXEC|EXECUTE|ATTACH|DETACH|PRAGMA|VACUUM|SET|BEGIN|COMMIT)\b)",
+    re.IGNORECASE,
+)
+# A paragraph after the final semicolon is commentary unless it starts another statement.
+_TRAILING_PROSE = re.compile(r";[ \t]*\n\s*(?=\S)", re.DOTALL)
+
+
 def extract_sql_from_response(response: str) -> str:
     """
-    Extract clean SQL query from LLM response.
-    
-    Handles various formats like:
-    - Raw SQL
-    - SQL in code blocks
-    - SQL with explanations
-    
-    Args:
-        response: Raw LLM response
-        
-    Returns:
-        Clean SQL query
+    Pull the SQL out of a model reply.
+
+    Handles raw SQL, fenced code in any language tag (closed or cut off), a leading
+    <think> block, and SQL surrounded by explanations. Extra statements are kept so that
+    the read-only guard sees, and rejects, everything the model tried to run.
     """
-    # Try to find SQL in code blocks first
-    code_block_pattern = r'```(?:sql)?\s*(.*?)```'
-    matches = re.findall(code_block_pattern, response, re.DOTALL | re.IGNORECASE)
-    
-    if matches:
-        return matches[0].strip()
-    
-    # Look for SQL keywords to find the query
-    sql_keywords = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'CREATE', 'ALTER', 'DROP', 'WITH']
-    
-    lines = response.strip().split('\n')
-    sql_lines = []
-    in_sql = False
-    
-    for line in lines:
-        line_upper = line.strip().upper()
-        
-        # Start capturing if we see a SQL keyword
-        if any(line_upper.startswith(kw) for kw in sql_keywords):
-            in_sql = True
-        
-        if in_sql:
-            # Stop if we hit obvious non-SQL content
-            if line.strip().startswith('#') or line.strip().startswith('//'):
-                break
-            sql_lines.append(line)
-    
-    if sql_lines:
-        return '\n'.join(sql_lines).strip().rstrip(';') + ';'
-    
-    # Fallback: return cleaned response
-    return response.strip()
+    response = _THINKING.sub("", response).strip()
+    fenced = _FENCED.search(response)
+    if fenced and fenced.group(1).strip():
+        return fenced.group(1).strip()
+
+    start = _SQL_START.search(response)
+    if not start:
+        return response
+    sql = response[start.start():].strip()
+    for boundary in _TRAILING_PROSE.finditer(sql):
+        if not _STATEMENT.match(sql[boundary.end():]):
+            sql = sql[: boundary.start()]
+            break
+    return sql.rstrip().rstrip(";") + ";"
 
 
 def format_sql(sql: str) -> str:
-    """
-    Format SQL for better readability.
-    
-    Args:
-        sql: Raw SQL query
-        
-    Returns:
-        Formatted SQL query
-    """
-    try:
-        import sqlparse
-        return sqlparse.format(
-            sql,
-            reindent=True,
-            keyword_case='upper',
-            identifier_case='lower'
-        )
-    except ImportError:
-        return sql
+    """Reindent only. Changing case is unsafe: table names are case-sensitive in MySQL on Linux,
+    and sqlparse takes names such as `audit` for keywords."""
+    return sqlparse.format(sql, reindent=True)
