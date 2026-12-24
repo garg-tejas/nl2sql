@@ -13,7 +13,6 @@ Key principles applied:
 
 import re
 import json
-from typing import Optional
 from dataclasses import dataclass
 
 
@@ -221,70 +220,3 @@ def judge_sql_equivalence(
             reasoning=f"Judge error: {str(e)}",
             components_analysis={}
         )
-
-
-def batch_judge(
-    examples: list,
-    client=None,
-    verbose: bool = True
-) -> list:
-    """
-    Judge multiple SQL pairs.
-    
-    Args:
-        examples: List of dicts with 'question', 'gold_sql', 'predicted_sql'
-        client: Optional OpenAI client
-        verbose: Whether to print progress
-        
-    Returns:
-        List of JudgeResult objects
-    """
-    if client is None:
-        client = create_judge_client()
-    
-    results = []
-    for i, ex in enumerate(examples):
-        if verbose and (i + 1) % 10 == 0:
-            print(f"  Judged {i + 1}/{len(examples)}")
-        
-        result = judge_sql_equivalence(
-            question=ex.get("question", ""),
-            gold_sql=ex.get("gold_sql", ""),
-            predicted_sql=ex.get("predicted_sql", ""),
-            client=client
-        )
-        results.append(result)
-    
-    return results
-
-
-# Quick equivalence check for common patterns
-def quick_equivalence_check(gold: str, predicted: str) -> Optional[bool]:
-    """
-    Fast equivalence check for obvious cases before calling LLM.
-    Returns None if LLM judge is needed.
-    """
-    # Normalize both
-    def normalize(sql):
-        sql = sql.lower().strip()
-        sql = re.sub(r'\s+', ' ', sql)
-        sql = sql.rstrip(';')
-        # Remove quotes
-        sql = sql.replace('"', '').replace("'", '')
-        # Normalize AS keyword
-        sql = re.sub(r'\s+as\s+\w+', '', sql)
-        return sql
-    
-    g = normalize(gold)
-    p = normalize(predicted)
-    
-    # Exact match after normalization
-    if g == p:
-        return True
-    
-    # Parse failures
-    if not predicted.strip() or "error" in predicted.lower():
-        return False
-    
-    # Need LLM judge
-    return None

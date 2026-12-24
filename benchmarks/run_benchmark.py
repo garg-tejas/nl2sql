@@ -14,6 +14,7 @@ Usage:
 import argparse
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -33,7 +34,7 @@ Examples:
   python run_benchmark.py --dry-run          # Check setup without running
         """
     )
-    parser.add_argument("--samples", "-n", type=int, default=100,
+    parser.add_argument("--samples", "--num-samples", "-n", type=int, default=100,
                         help="Number of samples (default: 100)")
     parser.add_argument("--full", action="store_true",
                         help="Run on full dev set (~1034 samples)")
@@ -45,6 +46,14 @@ Examples:
                         help="Use execution accuracy (requires Spider databases)")
     parser.add_argument("--databases-dir", type=str, default=None,
                         help="Path to Spider databases (for --execution)")
+    parser.add_argument("--workers", type=int, default=1,
+                        help="Questions sent to the model concurrently (default: 1)")
+    parser.add_argument("--predictions", type=str, default=None,
+                        help="JSONL file to save predictions to; rerun with the same file to resume or rescore")
+    parser.add_argument("--no-reasoning", action="store_true",
+                        help="Ablation: generate SQL without the planning stage")
+    parser.add_argument("--yes", "-y", action="store_true",
+                        help="Do not ask for confirmation before a full run")
     parser.add_argument("--dry-run", action="store_true",
                         help="Check setup without running benchmark")
     parser.add_argument("--quiet", "-q", action="store_true",
@@ -71,12 +80,11 @@ Examples:
     if args.execution:
         databases_dir = args.databases_dir or (spider_dir / "database")
         if not Path(databases_dir).exists():
-            print("[WARNING] Spider databases not found for execution evaluation!")
+            print("[ERROR] Spider databases not found for execution evaluation!")
             print(f"\nExpected at: {databases_dir}")
-            print("\nDownload the full Spider dataset with databases from:")
-            print("  https://yale-lily.github.io/spider")
-            print("\nContinuing without execution evaluation...")
-            args.execution = False
+            print("\nTo download them, run:")
+            print("  python benchmarks/download_spider.py --databases")
+            return 1
     
     if args.dry_run:
         print("[OK] Spider dataset found!")
@@ -96,7 +104,7 @@ Examples:
         return 1
     
     # Check Z.AI API key
-    from config import ZAI_API_KEY
+    from config import MODEL_NAME, TEMPERATURE, ZAI_API_KEY, ZAI_BASE_URL
     if not ZAI_API_KEY:
         print("[ERROR] Z.AI API key not set!")
         print("Add your API key to .env file: ZAI_API_KEY=your-key...")
@@ -104,7 +112,7 @@ Examples:
     
     # Create pipeline
     try:
-        pipeline = create_pipeline_wrapper()
+        pipeline = create_pipeline_wrapper(use_reasoning=not args.no_reasoning)
     except Exception as e:
         print(f"[ERROR] Error creating pipeline: {e}")
         return 1
@@ -117,7 +125,7 @@ Examples:
             n_samples = len(json.load(f))
         print(f"Running FULL benchmark: {n_samples} samples")
         print("[WARNING] This may take several hours and use significant API quota!")
-        response = input("Continue? [y/N]: ")
+        response = "y" if args.yes else input("Continue? [y/N]: ")
         if response.lower() != 'y':
             print("Aborted.")
             return 0
@@ -143,7 +151,15 @@ Examples:
         n_samples=n_samples,
         seed=args.seed,
         verbose=not args.quiet,
-        use_llm_judge=args.llm_judge
+        use_llm_judge=args.llm_judge,
+        workers=args.workers,
+        predictions_path=args.predictions,
+        settings={
+            "model": MODEL_NAME,
+            "endpoint": urlsplit(ZAI_BASE_URL).hostname,
+            "temperature": TEMPERATURE,
+            "reasoning": not args.no_reasoning,
+        },
     )
     
     return 0

@@ -5,15 +5,52 @@ Main benchmark runner that coordinates data loading, pipeline execution, and eva
 Uses modular evaluators for different metrics.
 """
 
+import hashlib
 import json
+import subprocess
 import time
-from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
-from typing import Callable
+from pathlib import Path
+from typing import Callable, Dict, Optional
 
 from .core import BenchmarkResult, BenchmarkReport, SpiderDataLoader
+from .core.results import wilson_interval
 from .evaluators import evaluate_exact_match
 from .core.normalizer import TEXT_MATCH_PROTOCOL
+
+
+class PredictionStore:
+    """Append-only JSONL of predictions, so a run can resume or be rescored without the model.
+
+    The first line records the settings that shaped the predictions; a file written with other
+    settings is refused rather than silently mixed into one score.
+    """
+
+    def __init__(self, path: str, settings: Dict):
+        self.path = Path(path)
+        self.saved: Dict[tuple, Dict] = {}
+        if self.path.exists():
+            header, *lines = self.path.read_text(encoding="utf-8").splitlines() or ["{}"]
+            if json.loads(header) != settings:
+                raise ValueError(f"{path} was written with different settings: {header}")
+            for line in lines:
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:  # a line cut short by an interrupted run
+                    continue
+                self.saved[entry["db_id"], entry["question"]] = entry
+        else:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.write_text(json.dumps(settings) + "\n", encoding="utf-8")
+
+    def get(self, sample: Dict) -> Optional[Dict]:
+        return self.saved.get((sample["db_id"], sample["question"]))
+
+    def add(self, sample: Dict, prediction: Dict) -> None:
+        entry = {"db_id": sample["db_id"], "question": sample["question"], **prediction}
+        with self.path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + "\n")
 
 
 class SpiderBenchmark:
@@ -64,7 +101,10 @@ class SpiderBenchmark:
         verbose: bool = True,
         save_results: bool = True,
         output_dir: str = "benchmarks/results",
-        use_llm_judge: bool = False
+        use_llm_judge: bool = False,
+        workers: int = 1,
+        predictions_path: Optional[str] = None,
+        settings: Optional[Dict] = None,
     ) -> BenchmarkReport:
         """
         Run the benchmark.
@@ -77,6 +117,9 @@ class SpiderBenchmark:
             save_results: Whether to save results to file
             output_dir: Directory to save results
             use_llm_judge: Whether to use LLM as judge for semantic equivalence
+            workers: Number of questions sent to the model concurrently
+            predictions_path: JSONL file to resume from and append to
+            settings: Model settings to record in the report and the predictions file
         
         Returns:
             BenchmarkReport with aggregated results
@@ -101,15 +144,18 @@ class SpiderBenchmark:
         if verbose:
             self._print_config(len(samples))
         
-        for i, sample in enumerate(samples):
-            result = self._evaluate_sample(sample, report)
-            report.results.append(result)
-            report.total_samples += 1
-            report.total_latency_ms += result.latency_ms
-            
-            if verbose and (i + 1) % 10 == 0:
-                self._print_progress(i + 1, len(samples), report)
-        
+        report.run_config = {
+            **(settings or {}),
+            "seed": seed if shuffle else None,
+            "dev_sha256": hashlib.sha256((self.spider_dir / "dev.json").read_bytes()).hexdigest(),
+            "git_commit": _git_commit(),
+        }
+        store = PredictionStore(predictions_path, settings or {}) if predictions_path else None
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            # Only the model calls run in parallel; scoring stays on this thread, in sample order.
+            predictions = pool.map(lambda sample: self._predict(sample, store), samples)
+            self._score_all(samples, predictions, store, report, verbose)
         if verbose:
             print("-" * 60)
             self._print_report(report)
@@ -119,63 +165,62 @@ class SpiderBenchmark:
         
         return report
     
-    def _evaluate_sample(self, sample: dict, report: BenchmarkReport) -> BenchmarkResult:
-        """Evaluate a single sample."""
-        question = sample['question']
-        db_id = sample['db_id']
-        gold_sql = sample['query']
-        schema = self.loader.get_schema(db_id)
-        
+    def _score_all(self, samples, predictions, store, report: BenchmarkReport, verbose: bool):
+        for i, (sample, prediction) in enumerate(zip(samples, predictions)):
+            if store and not prediction.pop("reused", False) and not prediction["upstream_error"]:
+                store.add(sample, prediction)
+            result = self._score(sample, prediction, report)
+            report.results.append(result)
+            report.total_samples += 1
+            report.total_latency_ms += result.latency_ms
+
+            if verbose and (i + 1) % 10 == 0:
+                self._print_progress(i + 1, len(samples), report)
+
+    def _predict(self, sample: dict, store: Optional[PredictionStore] = None) -> Dict:
+        """Run the pipeline on one question; failures are recorded, never raised."""
+        saved = store.get(sample) if store else None
+        if saved:
+            return {**saved, "reused": True}
+
+        prediction = {"sql": "", "error": None, "corrections_made": 0, "upstream_error": False}
         start_time = time.time()
-        
         try:
-            predicted_sql = self.pipeline_func(question, schema)
-            latency_ms = (time.time() - start_time) * 1000
-            
-            # Exact match evaluation
-            exact_match = evaluate_exact_match(gold_sql, predicted_sql)
-            is_valid = self._is_valid_sql(predicted_sql)
-            
-            result = BenchmarkResult(
-                question=question,
-                db_id=db_id,
-                gold_sql=gold_sql,
-                predicted_sql=predicted_sql,
-                exact_match=exact_match,
-                is_valid_sql=is_valid,
-                latency_ms=latency_ms
-            )
-            
-            # LLM Judge evaluation
-            if self._use_llm_judge:
-                self._evaluate_llm_judge(result, exact_match, report)
-            
-            # Execution evaluation
-            if self._use_execution and self._databases_dir:
-                self._evaluate_execution(result, report)
-            
-            # Update counters
-            if exact_match:
-                report.exact_match_count += 1
-            if is_valid:
-                report.valid_sql_count += 1
-                
+            output = self.pipeline_func(sample["question"], self.loader.get_schema(sample["db_id"]))
+            if isinstance(output, str):
+                prediction["sql"] = output
+            else:
+                prediction["sql"] = output.sql
+                prediction["corrections_made"] = output.corrections_made
         except Exception as e:
-            latency_ms = (time.time() - start_time) * 1000
-            result = BenchmarkResult(
-                question=question,
-                db_id=db_id,
-                gold_sql=gold_sql,
-                predicted_sql="",
-                exact_match=False,
-                is_valid_sql=False,
-                error=str(e),
-                latency_ms=latency_ms
-            )
-            report.error_count += 1
-        
+            prediction["error"] = str(e)
+            prediction["upstream_error"] = type(e).__name__ == "LLMError"
+        prediction["latency_ms"] = (time.time() - start_time) * 1000
+        return prediction
+
+    def _score(self, sample: dict, prediction: Dict, report: BenchmarkReport) -> BenchmarkResult:
+        """Score one prediction. A failed prediction is a wrong answer for every metric."""
+        sql = prediction["sql"]
+        result = BenchmarkResult(
+            question=sample["question"],
+            db_id=sample["db_id"],
+            gold_sql=sample["query"],
+            predicted_sql=sql,
+            exact_match=bool(sql) and evaluate_exact_match(sample["query"], sql),
+            is_valid_sql=bool(sql) and self._is_valid_sql(sql),
+            error=prediction["error"],
+            latency_ms=prediction["latency_ms"],
+            corrections_made=prediction["corrections_made"],
+        )
+        if self._use_llm_judge:
+            self._evaluate_llm_judge(result, result.exact_match, report)
+        if self._use_execution and self._databases_dir:
+            self._evaluate_execution(result, report)
+        report.exact_match_count += result.exact_match
+        report.valid_sql_count += result.is_valid_sql
+        report.error_count += prediction["error"] is not None
         return result
-    
+
     def _evaluate_llm_judge(self, result: BenchmarkResult, exact_match: bool, report: BenchmarkReport):
         """Run LLM judge evaluation on a result."""
         if exact_match:
@@ -200,17 +245,22 @@ class SpiderBenchmark:
             if judge_result.is_equivalent:
                 report.llm_judge_match_count += 1
             report.llm_judge_total_score += judge_result.score
+        else:
+            result.llm_judge_match = False
+            result.llm_judge_reasoning = "No valid SQL to judge"
+
     
     def _evaluate_execution(self, result: BenchmarkResult, report: BenchmarkReport):
         """Run execution accuracy evaluation."""
-        from .evaluators.execution import evaluate_execution
-        match, message = evaluate_execution(
+        from .evaluators.execution import evaluate_execution_both
+        match, spider_style, message = evaluate_execution_both(
             result.gold_sql,
             result.predicted_sql,
             result.db_id,
             self._databases_dir
         )
         result.execution_match = match
+        result.spider_style_match = spider_style
         result.execution_message = message
         if match:
             report.execution_match_count += 1
@@ -240,7 +290,8 @@ class SpiderBenchmark:
             llm = report.llm_judge_accuracy * 100
             print(f"  [{current}/{total}] EM: {em:.1f}% | LLM Judge: {llm:.1f}% | Errors: {report.error_count}")
         else:
-            print(f"  [{current}/{total}] Exact Match: {em:.1f}% | Errors: {report.error_count}")
+            execution = f" | Execution: {report.execution_accuracy * 100:.1f}%" if self._use_execution else ""
+            print(f"  [{current}/{total}] Exact Match: {em:.1f}%{execution} | Errors: {report.error_count}")
     
     def _print_report(self, report: BenchmarkReport):
         """Print benchmark report."""
@@ -255,7 +306,15 @@ class SpiderBenchmark:
             print(f"  LLM Judge Avg Score: {report.llm_judge_avg_score:.2f}/5")
         
         if self._use_execution:
-            print(f"  Execution Match:     {report.execution_accuracy * 100:.2f}%")
+            for label, count, rate in (
+                ("Execution (strict): ", report.execution_match_count, report.execution_accuracy),
+                ("Execution (Spider): ", report.spider_style_count, report.spider_style_accuracy),
+            ):
+                low, high = wilson_interval(count, report.execution_evaluated)
+                print(
+                    f"  {label} {rate * 100:.2f}% ({count}/{report.execution_evaluated}, "
+                    f"95% CI {low * 100:.1f}-{high * 100:.1f})"
+                )
         
         print(f"  SQL-type Recognition: {report.valid_sql_rate * 100:.2f}%")
         print(f"  Errors:              {report.error_count}")
@@ -274,6 +333,7 @@ class SpiderBenchmark:
             "summary": report.to_dict(),
             "timestamp": timestamp,
             "config": {
+                **report.run_config,
                 "llm_judge_enabled": self._use_llm_judge,
                 "execution_eval_enabled": self._use_execution,
             },
@@ -285,7 +345,9 @@ class SpiderBenchmark:
                     "predicted_sql": r.predicted_sql,
                     "exact_match": r.exact_match,
                     "execution_match": r.execution_match,
+                    "spider_style_match": r.spider_style_match,
                     "execution_message": r.execution_message,
+                    "corrections_made": r.corrections_made,
                     "llm_judge_match": r.llm_judge_match,
                     "llm_judge_score": r.llm_judge_score,
                     "llm_judge_reasoning": r.llm_judge_reasoning,
@@ -303,18 +365,34 @@ class SpiderBenchmark:
         print(f"\nResults saved to: {filename}")
 
 
-def create_pipeline_wrapper():
+def _git_commit() -> Optional[str]:
+    try:
+        return subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=Path(__file__).parent, capture_output=True, text=True, check=True
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def create_pipeline_wrapper(use_reasoning: bool = True):
     """
-    Create a wrapper for the NL2SQL pipeline.
-    
-    Uses the same core pipeline as app.py to ensure identical behavior.
+    Wrap the NL2SQL pipeline for benchmarking.
+
+    Uses the same core pipeline as app.py to ensure identical behavior; use_reasoning=False
+    skips the planning stage so its contribution can be measured.
     """
     import sys
     sys.path.insert(0, str(Path(__file__).parent.parent))
-    
+
     from pipeline.core import NL2SQLPipeline
-    
-    # Same pipeline as production, just with logging disabled
-    pipeline = NL2SQLPipeline(enable_security_logging=False)
-    
-    return pipeline.generate_sql_only
+    from utils.openai_client import LLMError
+
+    pipeline = NL2SQLPipeline(enable_security_logging=False, use_reasoning=use_reasoning)
+
+    def run(question: str, schema: str):
+        result = pipeline.generate(question, schema, include_answer=False)
+        if not result.success:
+            raise (LLMError if result.upstream_error else ValueError)(result.error)
+        return result
+
+    return run
