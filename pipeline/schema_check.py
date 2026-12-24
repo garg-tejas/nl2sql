@@ -139,7 +139,7 @@ def _literal_projections(db: SchemaDB, sql: str) -> List[str]:
         return []
     try:
         tree = sqlglot.parse_one(sql, read="sqlite")
-    except (sqlglot.errors.ParseError, sqlglot.errors.TokenError, RecursionError):
+    except (sqlglot.errors.SqlglotError, RecursionError):
         return []
     known = {name for table in db.columns.values() for name in table}
     known.update(alias.alias.lower() for alias in tree.find_all(exp.Alias))
@@ -177,7 +177,7 @@ def _resolve_with_sqlglot(db: SchemaDB, sql: str, blamed: Optional[str]) -> Opti
             errors = _unresolved_names(db, tree, dialect)
             if not errors and blamed in columns:
                 errors = [f"no such column: {blamed}"]
-        except (sqlglot.errors.ParseError, sqlglot.errors.TokenError, RecursionError):
+        except (sqlglot.errors.SqlglotError, RecursionError):
             continue
         if not errors:
             return []
