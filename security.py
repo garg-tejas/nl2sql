@@ -8,10 +8,15 @@ Provides protection against LLM prompt injection attacks including:
 - Output validation to prevent system prompt leakage
 """
 
-import re
 import base64
-from typing import List, Tuple, Optional
+import datetime
+import logging
+import re
+from collections import deque
 from dataclasses import dataclass
+from typing import List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -321,7 +326,7 @@ class SecureLLMPipeline:
         self.input_filter = PromptInjectionFilter()
         self.output_validator = OutputValidator()
         self.enable_logging = enable_logging
-        self._security_events = []
+        self._security_events = deque(maxlen=1000)  # bounded: the web process is long-lived
     
     def validate_input(self, question: str, schema: str = "") -> ValidationResult:
         """
@@ -384,7 +389,6 @@ class SecureLLMPipeline:
     
     def _log_security_event(self, event_type: str, content: str, details: List[str]):
         """Log security event for monitoring."""
-        import datetime
         event = {
             "timestamp": datetime.datetime.now().isoformat(),
             "type": event_type,
@@ -393,12 +397,11 @@ class SecureLLMPipeline:
         }
         self._security_events.append(event)
         
-        # In production, you would send this to a logging service
-        print(f"[SECURITY] {event_type}: {details}")
+        logger.warning("security event %s: %s", event_type, details)
     
     def get_security_events(self) -> List[dict]:
         """Get recorded security events."""
-        return self._security_events.copy()
+        return list(self._security_events)
 
 
 # Convenience function for quick validation

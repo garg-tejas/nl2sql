@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 
-def main():
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Run NL2SQL benchmark evaluation",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -59,7 +59,11 @@ Examples:
     parser.add_argument("--quiet", "-q", action="store_true",
                         help="Minimal output")
     
-    args = parser.parse_args()
+    return parser
+
+
+def main():
+    args = build_parser().parse_args()
     
     # Check Spider dataset
     spider_dir = Path(__file__).parent / "spider"

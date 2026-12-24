@@ -503,6 +503,29 @@ body {
     color: var(--success);
 }
 
+.badge.warning {
+    background: #fff4e0;
+    color: #a65f00;
+}
+
+.dialect-picker {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 16px 0;
+    color: var(--text-secondary);
+    font-size: 0.9rem;
+}
+
+.dialect-picker select {
+    padding: 8px 12px;
+    border: 2px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg-input);
+    color: var(--text);
+    font: inherit;
+}
+
 .result-sql pre {
     padding: 20px;
     margin: 0;

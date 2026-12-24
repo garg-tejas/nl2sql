@@ -156,11 +156,6 @@ CREATE TABLE MediaType (
     Name NVARCHAR(120)
 );
 
-CREATE TABLE MediaType (
-    MediaTypeId INTEGER PRIMARY KEY,
-    Name NVARCHAR(120)
-);
-
 CREATE TABLE Genre (
     GenreId INTEGER PRIMARY KEY,
     Name NVARCHAR(120)
@@ -200,15 +195,25 @@ CREATE TABLE Artist (
                 placeholder="Example: Find all customers who ordered more than $500 worth of products last month"
               ></textarea>
             </div>
+            <label class="dialect-picker">
+              Target database
+              <select id="dialect-input">
+                <option value="">Any (standard SQL)</option>
+                <option value="sqlite">SQLite</option>
+                <option value="postgres">PostgreSQL</option>
+                <option value="mysql">MySQL</option>
+                <option value="tsql">SQL Server</option>
+              </select>
+            </label>
             <div class="quick-examples">
               <span>Quick examples:</span>
               <button
-                onclick="fillExample('Show total sales by product category')"
+                onclick="fillExample('Show total sales by genre')"
               >
-                Sales by category
+                Sales by genre
               </button>
               <button
-                onclick="fillExample('List customers who have not placed any orders')"
+                onclick="fillExample('List customers who have no invoices')"
               >
                 Inactive customers
               </button>
@@ -327,7 +332,11 @@ CREATE TABLE Artist (
           const res = await fetch("/generate", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ schema, question }),
+            body: JSON.stringify({
+              schema,
+              question,
+              dialect: document.getElementById("dialect-input").value || null,
+            }),
           });
           const data = await res.json();
 
@@ -342,6 +351,20 @@ CREATE TABLE Artist (
           btn.classList.remove("loading");
           btn.disabled = false;
         }
+      }
+
+      // Say exactly what was checked, not just "valid".
+      function verificationBadges(v) {
+        if (!v) return "";
+        const badge = (text, ok) =>
+          `<span class="badge ${ok ? "success" : "warning"}">${text}</span>`;
+        const badges = [badge("✓ Read-only", true)];
+        if (!v.schema_checked) badges.push(badge("Schema not checked", false));
+        else if (v.is_valid) badges.push(badge("✓ Matches schema", true));
+        else badges.push(badge("Unresolved names", false));
+        if (v.corrections_made)
+          badges.push(badge(`Corrected ×${v.corrections_made}`, v.is_valid));
+        return badges.join(" ");
       }
 
       function displayResults(data) {
@@ -362,11 +385,7 @@ CREATE TABLE Artist (
                 <div class="result-sql">
                     <div class="result-header">
                         <span>Generated SQL</span>
-                        ${
-                          data.verification?.is_valid
-                            ? '<span class="badge success">✓ Valid</span>'
-                            : ""
-                        }
+                        <span>${verificationBadges(data.verification)}</span>
                     </div>
                     <pre><code id="sql-code">${escapeHtml(
                       data.sql

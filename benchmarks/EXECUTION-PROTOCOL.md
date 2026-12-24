@@ -21,7 +21,7 @@ Results are bounded to 100,000 rows and 16 MiB of cumulative value payload; SQLi
 
 `execute_sql(sql, db_id, timeout)` retains `(success, rows, error)`. `evaluate(gold, predicted, db_id)` retains the legacy tuple behavior: a gold failure returns `(False, None, reason)` and is excluded from evaluated predictions; a prediction failure after successful gold returns `(True, False, reason)` and counts as incorrect. The first flag therefore means **gold evaluable**, rather than both queries executable. The convenience `evaluate_execution` retains `(match_or_none, message)`.
 
-Benchmark JSON includes the protocol identifier in `summary.execution_protocol` and the execution reason in each detail row. Aggregate execution accuracy still uses cases with non-null `execution_match` as its denominator; inspect unavailable gold cases and prediction failures alongside the percentage. Exact textual matching and LLM judging are separate existing metrics with separate limitations; v2 does not validate those evaluators.
+Benchmark JSON includes the protocol identifier in `summary.execution_protocol` and the execution reason in each detail row. Aggregate execution accuracy uses cases with non-null `execution_match` as its denominator, reported as `execution_evaluated`. Only a gold query that cannot run is excluded; a prediction that errors, is refused by the pipeline, or never arrives because the model API failed counts as incorrect. (Before December 2026 those pipeline failures were left out of the denominator, which inflated the percentage, so older scores must not be compared with new ones.) Every percentage is reported with a 95% Wilson confidence interval. Exact textual matching and LLM judging are separate existing metrics with separate limitations; v2 does not validate those evaluators.
 
 Run the temporary-fixture checks using only Python's standard library, without a model, API key, Spider dataset, or download:
 
@@ -29,7 +29,17 @@ Run the temporary-fixture checks using only Python's standard library, without a
 python -m unittest discover -s tests -p test_execution.py -v
 ```
 
-No real Spider evaluation or model call was run for this implementation.
+No model call is needed for these checks.
+
+## Spider-style comparison
+
+`spider_style_match` compares the same two result sets using the conventions of Spider's published test-suite evaluator: columns may appear in any order, `1` equals `1.0`, and two empty results agree. Row order still matters when the gold query has a top-level `ORDER BY`. It exists so that scores can be read next to published ones; it is a reimplementation of the documented behaviour, not the official script, which also strips `DISTINCT` by default and can test several database instances. Reports always show both the strict and the Spider-style percentage.
+
+Text stored as invalid UTF-8 (some Spider databases contain Latin-1 bytes) is decoded with `surrogateescape`, identically for both queries, instead of making the gold query unevaluable.
+
+## Offline evaluation
+
+`benchmarks/offline_eval.py` measures the checks and the scorer themselves, without a model. It counts how many of Spider's gold queries each check wrongly rejects, how many deliberately injected naming faults the schema check catches, and whether every gold query scores as correct against its own reformatted text. It also scores each gold query against the gold query of a neighbouring question on the same database: the matches it finds are a reminder that agreement on one database instance is not equivalence. The committed report is [reports/offline_spider.json](reports/offline_spider.json).
 
 ## Separate textual match protocol v2
 

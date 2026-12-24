@@ -63,11 +63,14 @@ def quote_name(name: str) -> str:
 
 
 def create_table_statements(schema_text: str) -> List[str]:
-    """The CREATE TABLE statements in the schema text, leading comments removed."""
+    """The CREATE TABLE statements in the schema text, without leading comments or exact repeats."""
     statements = []
+    seen = set()
     for statement in sqlparse.split(schema_text or ""):
         text = _LEADING_COMMENTS.sub("", statement).strip()
-        if _CREATE_TABLE.match(text):
+        fingerprint = " ".join(text.rstrip(";").split()).lower()
+        if _CREATE_TABLE.match(text) and fingerprint not in seen:
+            seen.add(fingerprint)
             statements.append(text)
     return statements
 

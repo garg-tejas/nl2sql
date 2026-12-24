@@ -114,7 +114,8 @@ def resolution_errors(db: SchemaDB, sql: str) -> List[str]:
         db.conn.execute("EXPLAIN " + sql.strip().rstrip(";"))
     except sqlite3.Error as exc:
         message = str(exc)
-        second_opinion = _resolve_with_sqlglot(db, sql)
+        blamed = re.search(r"no such column: (?:.*\.)?(.+)", message)
+        second_opinion = _resolve_with_sqlglot(db, sql, blamed.group(1).lower() if blamed else None)
         if _RESOLUTION_ERROR.search(message) and second_opinion != []:
             return [message]
         return second_opinion or []
@@ -152,8 +153,12 @@ def _literal_projections(db: SchemaDB, sql: str) -> List[str]:
     return []
 
 
-def _resolve_with_sqlglot(db: SchemaDB, sql: str) -> Optional[List[str]]:
-    """[] if some dialect resolves every name, the errors if none does, None if undecidable."""
+def _resolve_with_sqlglot(db: SchemaDB, sql: str, blamed: Optional[str]) -> Optional[List[str]]:
+    """[] if some dialect resolves every name, the errors if none does, None if undecidable.
+
+    `blamed` is the column SQLite could not find. A dialect only clears it by reading it as
+    something other than a column, such as the unit in DATEDIFF(day, ...).
+    """
     if db.has_views or len(db.columns) != db.expected_tables:
         return None
     first_errors = None
@@ -162,7 +167,10 @@ def _resolve_with_sqlglot(db: SchemaDB, sql: str) -> Optional[List[str]]:
             tree = sqlglot.parse_one(sql, read=dialect)
             if not isinstance(tree, exp.Query):
                 continue
+            columns = {column.name.lower() for column in tree.find_all(exp.Column)}
             errors = _unresolved_names(db, tree, dialect)
+            if not errors and blamed in columns:
+                errors = [f"no such column: {blamed}"]
         except (sqlglot.errors.ParseError, sqlglot.errors.TokenError, RecursionError):
             continue
         if not errors:

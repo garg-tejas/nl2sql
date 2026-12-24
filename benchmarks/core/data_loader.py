@@ -96,7 +96,7 @@ class SpiderDataLoader:
         # Build CREATE TABLE for each table
         for table_idx, table_name in enumerate(table_names):
             cols = columns_by_table.get(table_idx, [])
-            if not cols:
+            if not cols or table_name.lower().startswith("sqlite_"):  # SQLite's own bookkeeping tables
                 continue
 
             # Spider lists composite keys as nested lists in some releases.

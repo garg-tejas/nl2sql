@@ -1,10 +1,14 @@
 """End-to-end pipeline and Flask tests with a scripted stand-in for the LLM."""
 
+import re
+
 import pytest
 
 import app as app_module
 from pipeline import answer_generator, reasoning, sql_generator, verifier
 from pipeline.core import NL2SQLPipeline
+from pipeline.schema_check import build_schema_db
+from pipeline.schema_processor import parse_schema
 from utils.openai_client import LLMError
 
 SCHEMA = """
@@ -214,3 +218,15 @@ def test_unknown_route_and_static_traversal_are_json_404(client):
     assert client.get("/nope").status_code == 404
     assert client.get("/..%2f..%2fconfig.py").status_code == 404
     assert client.get("/health").get_json() == {"status": "ok"}
+
+
+def test_the_demo_schema_reaches_the_model_whole_and_is_checked(client):
+    page = client.get("/").get_data(as_text=True)
+    demo = re.search(r'<textarea id="schema-input"[^>]*>(.*?)</textarea', page, re.DOTALL).group(1)
+    tables = {table.name: [c["name"] for c in table.columns] for table in parse_schema(demo)}
+    assert len(tables) == 11 and len(tables["Customer"]) == 13
+    database = build_schema_db(demo)
+    try:
+        assert database.complete
+    finally:
+        database.close()

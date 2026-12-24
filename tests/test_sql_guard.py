@@ -154,6 +154,7 @@ def test_schema_qualified_tables_resolve_only_for_declared_schemas():
         "SELECT name FROM customers WHERE nme ILIKE 'a%'",
         "SELECT c.nme::text FROM customers c",
         "SELECT DATE_TRUNC('month', o.placed) FROM orders o",
+        "SELECT country FROM customers GROUP BY country HAVING AVG(nme) > 72",
     ],
 )
 def test_unknown_columns_are_found_in_sql_sqlite_cannot_plan(db, sql):
@@ -233,6 +234,14 @@ def test_incomplete_schema_disables_checking():
 
 def test_non_create_statements_in_schema_are_ignored():
     database = build_schema_db(SCHEMA + "INSERT INTO customers VALUES (1,'a','b'); DROP TABLE customers;")
+    try:
+        assert database.complete and database.tables == 2
+    finally:
+        database.close()
+
+
+def test_repeated_table_definitions_do_not_disable_checking():
+    database = build_schema_db(SCHEMA + SCHEMA)
     try:
         assert database.complete and database.tables == 2
     finally:

@@ -1,0 +1,149 @@
+{
+  "seed": 42,
+  "versions": {
+    "sqlglot": "30.41.0",
+    "sqlparse": "0.6.1"
+  },
+  "schemas_fully_loaded": {
+    "count": 166,
+    "total": 166,
+    "percent": 100.0,
+    "ci95": [
+      97.74,
+      100.0
+    ]
+  },
+  "false_alarms": {
+    "dev": {
+      "read_only_guard": {
+        "count": 0,
+        "total": 1034,
+        "percent": 0.0,
+        "ci95": [
+          0.0,
+          0.37
+        ],
+        "examples": []
+      },
+      "schema_check": {
+        "count": 0,
+        "total": 1034,
+        "percent": 0.0,
+        "ci95": [
+          0.0,
+          0.37
+        ],
+        "examples": []
+      },
+      "injection_filter": {
+        "count": 0,
+        "total": 1034,
+        "percent": 0.0,
+        "ci95": [
+          0.0,
+          0.37
+        ],
+        "examples": []
+      }
+    },
+    "train": {
+      "read_only_guard": {
+        "count": 0,
+        "total": 7000,
+        "percent": 0.0,
+        "ci95": [
+          0.0,
+          0.05
+        ],
+        "examples": []
+      },
+      "schema_check": {
+        "count": 1,
+        "total": 7000,
+        "percent": 0.01,
+        "ci95": [
+          0.0,
+          0.08
+        ],
+        "examples": [
+          {
+            "db_id": "assets_maintenance",
+            "query": "SELECT T1.company_name FROM Third_Party_Companies AS T1 JOIN Maintenance_Contracts AS T2 ON T1.company_id  =  T2.maintenance_contract_company_id JOIN Ref_Company_Types AS T3 ON T1.company_type_code  =  T3.company_type_code ORDER BY T2.contract_end_date DESC LIMIT 1",
+            "reason": "no such table: Ref_Company_Types"
+          }
+        ]
+      },
+      "injection_filter": {
+        "count": 0,
+        "total": 7000,
+        "percent": 0.0,
+        "ci95": [
+          0.0,
+          0.05
+        ],
+        "examples": []
+      }
+    }
+  },
+  "fault_detection_dev": {
+    "unknown_table": {
+      "count": 1034,
+      "total": 1034,
+      "percent": 100.0,
+      "ci95": [
+        99.63,
+        100.0
+      ],
+      "missed_examples": []
+    },
+    "unknown_column": {
+      "count": 992,
+      "total": 992,
+      "percent": 100.0,
+      "ci95": [
+        99.61,
+        100.0
+      ],
+      "missed_examples": []
+    },
+    "column_of_another_table": {
+      "count": 410,
+      "total": 410,
+      "percent": 100.0,
+      "ci95": [
+        99.07,
+        100.0
+      ],
+      "missed_examples": []
+    }
+  },
+  "execution_scorer_dev": {
+    "gold_agrees_with_itself_after_formatting": {
+      "count": 1034,
+      "total": 1034,
+      "percent": 100.0,
+      "ci95": [
+        99.63,
+        100.0
+      ]
+    },
+    "different_question_scored_as_match_strict": {
+      "count": 23,
+      "total": 551,
+      "percent": 4.17,
+      "ci95": [
+        2.8,
+        6.19
+      ]
+    },
+    "different_question_scored_as_match_spider_style": {
+      "count": 23,
+      "total": 551,
+      "percent": 4.17,
+      "ci95": [
+        2.8,
+        6.19
+      ]
+    }
+  }
+}
