@@ -98,7 +98,7 @@ Faulty SQL:
 {sql}
 
 Error: {error}
-
+{hint}
 {dialect_hint}Provide ONLY the corrected SQL query."""
 
 ANSWER_GENERATION_PROMPT = """Based on the user's question and the generated SQL query, provide a clear, human-readable explanation of what this query does.

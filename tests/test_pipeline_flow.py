@@ -66,6 +66,20 @@ def test_unknown_column_is_corrected_using_the_real_error(llm):
     assert any("no such column" in note for note in result.verification_notes)
 
 
+def test_correction_prompt_lists_what_the_schema_offers(llm):
+    prompts = []
+
+    class Recorder(FakeLLM):
+        def generate_text(self, prompt, **kwargs):
+            prompts.append(prompt)
+            return super().generate_text(prompt, **kwargs)
+
+    llm(Recorder("SELECT total FROM customers", corrections=["SELECT total FROM orders"]))
+    assert NL2SQLPipeline().generate("Order totals?", SCHEMA).is_valid
+    correction = next(p for p in prompts if "has an error" in p)
+    assert "Column total belongs to: orders." in correction
+
+
 def test_correction_budget_is_bounded_and_reported(llm):
     fake = llm(FakeLLM("SELECT a FROM customers", corrections=["SELECT b FROM customers"] * 5))
     result = NL2SQLPipeline().generate("Customer names?", SCHEMA)

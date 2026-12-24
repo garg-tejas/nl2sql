@@ -9,7 +9,7 @@ still cannot be parsed after the last attempt is withheld: it was never shown to
 from typing import List, Optional
 
 from config import MAX_CORRECTION_ATTEMPTS, SQL_CORRECTION_PROMPT, dialect_hint
-from pipeline.schema_check import SchemaDB, build_schema_db, resolution_errors
+from pipeline.schema_check import SchemaDB, build_schema_db, repair_hint, resolution_errors
 from pipeline.sql_guard import NotReadOnlyError, UnparseableSQLError, check_read_only
 from pipeline.sql_generator import extract_sql_from_response
 from utils.openai_client import get_client
@@ -40,10 +40,13 @@ class SQLVerificationResult:
         self.parseable = parseable
 
 
-def attempt_correction(sql: str, error: str, question: str, schema: str, dialect: Optional[str] = None) -> str:
-    """Ask the model to fix `sql` given a concrete error."""
+def attempt_correction(
+    sql: str, error: str, question: str, schema: str, dialect: Optional[str] = None, hint: str = ""
+) -> str:
+    """Ask the model to fix `sql` given a concrete error and, when known, what the schema offers instead."""
     prompt = SQL_CORRECTION_PROMPT.format(
-        schema=schema, question=question, sql=sql, error=error, dialect_hint=dialect_hint(dialect)
+        schema=schema, question=question, sql=sql, error=error,
+        hint=f"{hint}\n" if hint else "", dialect_hint=dialect_hint(dialect),
     )
     return extract_sql_from_response(get_client().generate_text(prompt))
 
@@ -76,7 +79,9 @@ def verify_and_correct(
             notes.append(f"Attempt {attempt + 1}: {errors[0]}")
             if attempt == MAX_CORRECTION_ATTEMPTS:
                 break
-            current = attempt_correction(current, errors[0], question, schema, dialect)
+            current = attempt_correction(
+                current, errors[0], question, schema, dialect, repair_hint(db, current, errors[0])
+            )
             corrections += 1
 
         return SQLVerificationResult(

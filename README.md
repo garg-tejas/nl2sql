@@ -27,7 +27,7 @@ request ─► input guard ─► schema parse ─► reasoning (CoT) ─► SQL
 | Generation | SQL from the plan, for a target dialect if you name one; code-fence aware extraction |
 | Read-only guard | Token-level check that the output is exactly one `SELECT` / `WITH … SELECT` with no DML, DDL, `INTO`, `ATTACH` or `PRAGMA`, including DML hidden inside CTEs; a violation is rejected, never "corrected". A second layer checks the syntax tree under eight dialects and blocks functions with side effects (`pg_read_file`, `LOAD_FILE`, `dblink`, `pg_sleep`, `xp_cmdshell`, …), row locks and MySQL executable comments |
 | Schema validation | The DDL is loaded into an in-memory SQLite database and the query is planned with `EXPLAIN` under an authorizer (never executed); unknown tables, unknown columns and ambiguous columns come back as exact errors. SQL that SQLite cannot plan, such as `ILIKE` or `DATE_TRUNC`, is resolved by a dialect-aware name resolver instead |
-| Correction | The concrete syntax or resolution error goes back to the model; at most three attempts; the result reports how many were used |
+| Correction | The concrete syntax or resolution error goes back to the model, with the columns that do exist and the table that owns the missing one; at most three attempts; the result reports how many were used |
 | Explanation | Two to three sentences on what the query returns |
 
 ## Design decisions
@@ -104,7 +104,7 @@ Useful flags: `--full` runs all 1,034 dev questions, `--workers N` asks several 
 
 ## Quality gates
 
-CI runs `ruff` and the test suite. The 170 tests run offline with a scripted stand-in for the model, and cover the read-only guard (allowed and rejected statements, CTE-hidden DML, stacked statements, dialect-confusion and side-effect-function bypasses), schema validation (unknown and ambiguous columns, CTEs, MySQL, PostgreSQL and SQL Server DDL, dialect fallbacks, authorizer behaviour), the correction loop and its budget, request validation and error mapping in the Flask app, the injection filter, the text normaliser, the execution evaluator and the benchmark runner.
+CI runs `ruff` and the test suite. The 172 tests run offline with a scripted stand-in for the model, and cover the read-only guard (allowed and rejected statements, CTE-hidden DML, stacked statements, dialect-confusion and side-effect-function bypasses), schema validation (unknown and ambiguous columns, CTEs, MySQL, PostgreSQL and SQL Server DDL, dialect fallbacks, authorizer behaviour), the correction loop and its budget, request validation and error mapping in the Flask app, the injection filter, the text normaliser, the execution evaluator and the benchmark runner.
 
 ```bash
 uv sync

@@ -23,6 +23,12 @@ from pipeline.schema_processor import DDL_DIALECTS, TableInfo, create_table_stat
 
 _RESOLUTION_ERROR = re.compile(r"no such (table|column)|ambiguous column name", re.IGNORECASE)
 
+# The culprit in a planner or resolver message, e.g. "no such column: T1.x" or "Column 'x' could not be ..."
+_MISSING_NAME = re.compile(
+    r"(?:no such (?:table|column)|ambiguous column name|unknown column): ([^\s,]+)|column '([^']+)' could not",
+    re.IGNORECASE,
+)
+
 _DDL_OPS = {
     sqlite3.SQLITE_CREATE_TABLE, sqlite3.SQLITE_CREATE_INDEX, sqlite3.SQLITE_CREATE_VIEW,
     sqlite3.SQLITE_CREATE_TEMP_TABLE, sqlite3.SQLITE_READ, sqlite3.SQLITE_SELECT,
@@ -200,3 +206,24 @@ def _unresolved_names(db: SchemaDB, tree: exp.Query, dialect: str) -> List[str]:
     except sqlglot.errors.OptimizeError as exc:
         return [re.sub(r"\s*Line: \d+, Col: \d+.*", "", str(exc), flags=re.DOTALL).strip()]
     return []
+
+
+def repair_hint(db: SchemaDB, sql: str, error: str) -> str:
+    """Tell the corrector what the schema does contain: the error alone only says what it lacks."""
+    if not db.complete or not (blamed := _MISSING_NAME.search(error)):
+        return ""
+    missing = (blamed.group(1) or blamed.group(2)).split(".")[-1].strip("\"'`[]").lower()
+    if "no such table" in error:
+        return f"Tables in the schema: {', '.join(db.columns)}."
+
+    lines = []
+    owners = [table for table, columns in db.columns.items() if missing in columns]
+    if owners:
+        lines.append(f"Column {missing} belongs to: {', '.join(owners)}.")
+    mentioned = set(re.findall(r"\w+", sql.lower()))
+    lines += [
+        f"Table {table} has columns: {', '.join(columns)}."
+        for table, columns in db.columns.items()
+        if table in mentioned
+    ]
+    return "\n".join(lines)

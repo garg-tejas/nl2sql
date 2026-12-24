@@ -1,7 +1,7 @@
 import pytest
 
 from pipeline.schema_processor import format_schema_for_prompt, parse_schema
-from pipeline.schema_check import build_schema_db, resolution_errors
+from pipeline.schema_check import build_schema_db, repair_hint, resolution_errors
 from pipeline.sql_guard import NotReadOnlyError, UnparseableSQLError, check_read_only
 from pipeline.sql_generator import extract_sql_from_response, format_sql
 
@@ -246,3 +246,17 @@ def test_repeated_table_definitions_do_not_disable_checking():
         assert database.complete and database.tables == 2
     finally:
         database.close()
+
+
+def test_repair_hint_says_where_the_column_really_lives(db):
+    sql = "SELECT c.total FROM customers c JOIN orders o ON o.customer_id = c.id"
+    hint = repair_hint(db, sql, resolution_errors(db, sql)[0])
+    assert "Column total belongs to: orders." in hint
+    assert "Table customers has columns: id, name, country." in hint
+
+    sql = "SELECT NOW(), nme FROM customers"  # reported by the dialect-aware resolver
+    assert "Table customers has columns" in repair_hint(db, sql, resolution_errors(db, sql)[0])
+
+    sql = "SELECT * FROM invoices"
+    assert repair_hint(db, sql, resolution_errors(db, sql)[0]) == "Tables in the schema: customers, orders."
+    assert repair_hint(db, sql, "syntax error: unexpected token") == ""
