@@ -438,17 +438,20 @@ CREATE TABLE Artist (
         document.getElementById("copy-btn").style.display = "none";
       }
 
+      // One step per numbered point; the lines below a point stay with it.
       function parseSteps(text) {
-        return text
-          .split("\n")
-          .map((l) =>
-            l
-              .replace(/^\d+[\.\)]\s*/, "")
-              .replace(/^[-•*]\s*/, "")
-              .trim()
-          )
-          .filter((l) => l.length > 5)
-          .slice(0, 6);
+        const steps = [];
+        let numbered = false;
+        for (const line of text.split("\n").filter((l) => l.trim())) {
+          const point = /^[#*\s]{0,4}\d+[.)]\s*/.test(line) && !/^\s{2}/.test(line);
+          if (point || !numbered) {
+            steps.push(line.replace(/^([#*\s]*)\d+[.)]\s*/, "$1").replace(/^[-•]\s*/, "").trim());
+          } else {
+            steps[steps.length - 1] += "\n" + line.trim();
+          }
+          numbered = numbered || point;
+        }
+        return steps;
       }
 
       function escapeHtml(t) {
@@ -457,11 +460,17 @@ CREATE TABLE Artist (
         return d.innerHTML;
       }
 
-      function copySQL() {
-        const sql = document.getElementById("sql-code").textContent;
-        navigator.clipboard.writeText(sql);
+      async function copySQL() {
+        const code = document.getElementById("sql-code");
         const btn = document.getElementById("copy-btn");
-        btn.textContent = "Copied!";
+        try {
+          await navigator.clipboard.writeText(code.textContent);
+          btn.textContent = "Copied!";
+        } catch {
+          // No permission, or no clipboard API on a plain-http host: select the text instead.
+          getSelection().selectAllChildren(code);
+          btn.textContent = "Selected, press Ctrl+C";
+        }
         setTimeout(() => (btn.textContent = "Copy SQL"), 2000);
       }
     </script>
