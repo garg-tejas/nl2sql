@@ -34,7 +34,7 @@ _ALLOWED_START = {"SELECT", "WITH", ""}  # "" = a parenthesised query; contents 
 
 _FORBIDDEN_NODES = (
     exp.Insert, exp.Update, exp.Delete, exp.Merge, exp.Create, exp.Drop, exp.Alter,
-    exp.TruncateTable, exp.Command, exp.Into, exp.Lock,
+    exp.TruncateTable, exp.Command, exp.Into, exp.Lock, exp.NextValueFor,
 )
 
 # A SELECT can still write, read server files, stall a connection or run dynamic SQL through these.
@@ -42,6 +42,10 @@ _FORBIDDEN_FUNCTION = re.compile(
     r"""
     pg_sleep\w* | sleep | benchmark | get_lock | release_lock | release_all_locks
     | pg_(?:try_)?advisory\w* | pg_(?:terminate|cancel)_backend | pg_(?:reload_conf|rotate_logfile|switch_wal)
+    | pg_(?:create|drop|copy|alter)_\w+ | pg_replication_\w+ | pg_logical_slot_get_\w+ | pg_sync_replication_slots
+    | pg_promote | pg_wal_replay_(?:pause|resume) | pg_stat_reset\w* | pg_notify | pg_export_snapshot
+    | pg_(?:start|stop)_backup | pg_backup_(?:start|stop) | pg_log_backend_memory_contexts
+    | (?:master|source)_pos_wait | wait_for_executed_gtid_set | wait_until_sql_thread_after_gtids
     | pg_read_(?:binary_)?file | pg_ls_\w+ | pg_stat_file | pg_file_\w+ | pg_logical_emit_message
     | load_file | readfile | writefile | load_extension | fts3_tokenizer | edit
     | lo_\w+ | dblink\w* | nextval | setval | set_config
@@ -51,6 +55,10 @@ _FORBIDDEN_FUNCTION = re.compile(
     """,
     re.IGNORECASE | re.VERBOSE,
 )
+
+
+# DuckDB opens a quoted table name that looks like a path: FROM '/etc/passwd', FROM "data.csv".
+_FILE_NAME = re.compile(r"/|\.(?:csv|tsv|txt|json|jsonl|ndjson|parquet|xlsx|db|duckdb)(?:\.\w+)?\Z", re.IGNORECASE)
 
 
 class NotReadOnlyError(ValueError):
@@ -115,6 +123,8 @@ def _check_syntax_trees(sql: str, dialect: Optional[str]) -> None:
         for node in trees[0].walk():
             if isinstance(node, _FORBIDDEN_NODES):
                 raise NotReadOnlyError(f"{node.key.upper()} is not allowed in a read-only query")
+            if isinstance(node, exp.Table) and _FILE_NAME.search(node.name):
+                raise NotReadOnlyError("Reading files is not allowed in a read-only query")
     if not parsed:
         raise UnparseableSQLError(_syntax_message(first_error))
 

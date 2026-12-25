@@ -42,7 +42,12 @@ def generate_sql(question: str, formatted_schema: str, reasoning: str, dialect: 
     return sql
 
 
-_FENCED = re.compile(r"```[ \t]*[\w+-]*[ \t]*\n?(.*?)(?:```|\Z)", re.DOTALL)
+# A tag is a word alone on the opening line, or a known SQL tag: "```SELECT 1```" has none.
+_FENCED = re.compile(
+    r"```[ \t]*(?:(?!(?:SELECT|WITH)\b)[\w+-]*[ \t]*\n|(?:sql|sqlite|postgres(?:ql)?|mysql|tsql)\b)?(.*?)(?:```|\Z)",
+    re.DOTALL | re.IGNORECASE,
+)
+_QUERY = re.compile(r"(?:\s|\(|--[^\n]*\n|/\*.*?\*/)*(?:SELECT|WITH)\b", re.DOTALL | re.IGNORECASE)
 _THINKING = re.compile(r"<think>.*?(?:</think>|\Z)", re.DOTALL | re.IGNORECASE)
 # "WITH" must introduce a CTE, so prose such as "With this approach ..." is not taken for SQL.
 _SQL_START = re.compile(
@@ -70,9 +75,9 @@ def extract_sql_from_response(response: str) -> str:
     the read-only guard sees, and rejects, everything the model tried to run.
     """
     response = _THINKING.sub("", response).strip()
-    fenced = _FENCED.search(response)
-    if fenced and fenced.group(1).strip():
-        return fenced.group(1).strip()
+    blocks = [block for block in map(str.strip, _FENCED.findall(response)) if block]
+    if blocks:  # the model may quote the schema before the query
+        return next(filter(_QUERY.match, blocks), blocks[0])
 
     start = _SQL_START.search(response)
     if not start:

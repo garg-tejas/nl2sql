@@ -60,6 +60,16 @@ def test_allows_read_only_queries(sql):
         "SELECT dblink_exec('db', 'DROP TABLE t')",
         "SELECT query_to_xml('DELETE FROM t', true, true, '')",
         "SELECT setval('seq', 1)",
+        "SELECT NEXT VALUE FOR s",
+        "SELECT pg_drop_replication_slot('s')",
+        "SELECT pg_promote()",
+        "SELECT pg_wal_replay_pause()",
+        "SELECT pg_stat_reset()",
+        "SELECT pg_notify('c', 'x')",
+        "SELECT pg_create_restore_point('x')",
+        "SELECT master_pos_wait('log', 4)",
+        "SELECT * FROM '/etc/passwd'",
+        "SELECT * FROM 'data.csv'",
         "(foo bar)",
         "SELECT " + "(" * 3000 + "1" + ")" * 3000,
         "",
@@ -177,14 +187,14 @@ def test_unknown_double_quoted_column_is_not_accepted_as_a_string(db):
 
 def test_columns_after_a_parenthesised_type_are_kept():
     ddl = "CREATE TABLE items (id INT PRIMARY KEY, price DECIMAL(10,2), name VARCHAR(20) NOT NULL, stock INT);"
-    assert [c["name"] for c in parse_schema(ddl)[0].columns] == ["id", "price", "name", "stock"]
+    assert [c["name"] for c in parse_schema(ddl).tables[0].columns] == ["id", "price", "name", "stock"]
     assert "stock: INT" in format_schema_for_prompt(ddl)
 
 
 def test_keys_and_references_are_parsed_in_every_position():
     ddl = """CREATE TABLE lines (order_id INT REFERENCES orders(id), n INT, sku INT,
         PRIMARY KEY (order_id, n), CONSTRAINT fk FOREIGN KEY (sku) REFERENCES items(id));"""
-    table = parse_schema(ddl)[0]
+    table = parse_schema(ddl).tables[0]
     assert table.primary_keys == ["order_id", "n"]
     assert [(k["column"], k["references_table"]) for k in table.foreign_keys] == [("order_id", "orders"), ("sku", "items")]
 
@@ -200,6 +210,10 @@ def test_a_table_the_parser_cannot_read_is_not_dropped_from_the_prompt():
         ("```sqlite\nSELECT 1\n```", "SELECT 1"),
         ("```postgresql\nSELECT 1;\n```", "SELECT 1;"),
         ("```sql\nSELECT 1", "SELECT 1"),
+        ("```SELECT name FROM t```", "SELECT name FROM t"),
+        ("```sql SELECT 1```", "SELECT 1"),
+        ("```SELECT\n  name FROM t```", "SELECT\n  name FROM t"),
+        ("Schema:\n```sql\nCREATE TABLE t (a INT);\n```\nQuery:\n```sql\nSELECT a FROM t\n```", "SELECT a FROM t"),
         ("With this approach we join.\nSELECT 1;", "SELECT 1;"),
         ("SELECT a FROM t;\n\nThis returns every a.", "SELECT a FROM t;"),
         ("<think>SELECT 2</think>\nSELECT 1", "SELECT 1;"),
@@ -260,3 +274,55 @@ def test_repair_hint_says_where_the_column_really_lives(db):
     sql = "SELECT * FROM invoices"
     assert repair_hint(db, sql, resolution_errors(db, sql)[0]) == "Tables in the schema: customers, orders."
     assert repair_hint(db, sql, "syntax error: unexpected token") == ""
+
+
+BASE = "CREATE TABLE a (id INT, x INT);\n"
+
+
+@pytest.mark.parametrize(
+    "ddl,good",
+    [
+        ("CREATE OR REPLACE TABLE b (y INT);", "SELECT y FROM b"),
+        ("CREATE EXTERNAL TABLE b (y INT);", "SELECT y FROM b"),
+        ("CREATE VIEW b AS SELECT x AS y FROM a;", "SELECT y FROM b"),
+        ("-- totals\nCREATE OR REPLACE VIEW b AS SELECT * FROM a;", "SELECT x FROM b"),
+        ("CREATE MATERIALIZED VIEW public.b AS SELECT date_trunc('day', x) AS y FROM a WITH DATA;",
+         "SELECT y FROM public.b"),
+        ("ALTER TABLE a ADD COLUMN y INT;", "SELECT y FROM a"),
+        ("ALTER TABLE a OWNER TO bob;", "SELECT x FROM a"),
+    ],
+)
+def test_views_and_altered_tables_are_checked_by_name(ddl, good):
+    database = build_schema_db(BASE + ddl)
+    try:
+        assert database.complete
+        assert resolution_errors(database, good) == []
+        assert resolution_errors(database, good.replace("y", "zz").replace("x", "zz"))
+    finally:
+        database.close()
+
+
+@pytest.mark.parametrize(
+    "ddl",
+    [
+        "CREATE FOREIGN TABLE b (y INT) SERVER s;",
+        "CREATE VIRTUAL TABLE b USING fts5(y);",
+        "CREATE VIEW b AS SELECT * FROM elsewhere;",
+        "ALTER TABLE a RENAME COLUMN x TO y;",
+    ],
+)
+def test_ddl_that_cannot_be_followed_is_shown_whole_and_not_checked(ddl):
+    database = build_schema_db(BASE + ddl)
+    try:
+        assert not database.complete
+    finally:
+        database.close()
+    assert ddl in format_schema_for_prompt(BASE + ddl)
+
+
+def test_views_and_keys_added_later_reach_the_prompt():
+    prompt = format_schema_for_prompt(
+        BASE + "CREATE TABLE b (id INT);\nCREATE VIEW v AS SELECT x FROM a;\n"
+        "ALTER TABLE ONLY public.a ADD CONSTRAINT f FOREIGN KEY (x) REFERENCES public.b(id) ON DELETE CASCADE;"
+    )
+    assert "a.x references b.id" in prompt and "CREATE VIEW v AS SELECT x FROM a;" in prompt

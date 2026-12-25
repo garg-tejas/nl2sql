@@ -14,12 +14,11 @@ import sqlite3
 from typing import Dict, List, Optional
 
 import sqlglot
-import sqlparse
 from sqlglot import exp
 from sqlglot.optimizer.qualify import qualify
 from sqlglot.optimizer.scope import traverse_scope
 
-from pipeline.schema_processor import DDL_DIALECTS, TableInfo, create_table_statements, parse_table
+from pipeline.schema_processor import DDL_DIALECTS, TableInfo, parse_schema, parse_view
 
 _RESOLUTION_ERROR = re.compile(r"no such (table|column)|ambiguous column name", re.IGNORECASE)
 
@@ -32,7 +31,7 @@ _MISSING_NAME = re.compile(
 _DDL_OPS = {
     sqlite3.SQLITE_CREATE_TABLE, sqlite3.SQLITE_CREATE_INDEX, sqlite3.SQLITE_CREATE_VIEW,
     sqlite3.SQLITE_CREATE_TEMP_TABLE, sqlite3.SQLITE_READ, sqlite3.SQLITE_SELECT,
-    sqlite3.SQLITE_FUNCTION,
+    sqlite3.SQLITE_FUNCTION, sqlite3.SQLITE_PRAGMA,
 }
 _CATALOG_TABLES = {"sqlite_master", "sqlite_temp_master", "sqlite_schema"}
 _QUERY_OPS = {
@@ -59,28 +58,27 @@ class SchemaDB:
     def __init__(self, conn: sqlite3.Connection, dialect: Optional[str] = None):
         self.conn = conn
         self.dialect = dialect
-        self.tables = 0
+        self.tables = 0  # tables and views that loaded
         self.expected_tables = 0
-        self.has_views = False
         self.columns: Dict[str, Dict[str, str]] = {}  # what the sqlglot resolver sees
         self.qualifiers = set()
 
     @property
     def complete(self) -> bool:
-        """True when every CREATE TABLE in the schema loaded, so absence means absence."""
+        """True when every table and view in the schema loaded, so absence means absence."""
         return self.tables > 0 and self.tables == self.expected_tables
 
     def close(self) -> None:
         self.conn.close()
 
 
+def _quoted(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
 def _portable_ddl(table: TableInfo) -> str:
     """The same table and column names as plain SQLite DDL, without dialect-specific types."""
-
-    def quoted(name: str) -> str:
-        return '"' + name.replace('"', '""') + '"'
-
-    return f"CREATE TABLE {quoted(table.name)} ({', '.join(quoted(c['name']) for c in table.columns)})"
+    return f"CREATE TABLE {_quoted(table.name)} ({', '.join(_quoted(c['name']) for c in table.columns)})"
 
 
 def build_schema_db(schema_text: str, dialect: Optional[str] = None) -> SchemaDB:
@@ -95,21 +93,48 @@ def build_schema_db(schema_text: str, dialect: Optional[str] = None) -> SchemaDB
         except sqlite3.Error:
             return False
 
-    for statement in create_table_statements(schema_text):
-        db.expected_tables += 1
-        table = parse_table(statement, dialect)
+    def loaded(table: TableInfo) -> None:
+        db.tables += 1
+        db.columns[table.name.lower()] = {c["name"].lower(): "text" for c in table.columns}
+        if table.qualifier:
+            db.qualifiers.add(table.qualifier.lower())
+
+    schema = parse_schema(schema_text, dialect)
+    db.expected_tables = (
+        len(schema.tables) + len(schema.unread_tables) + len(schema.views) + (not schema.names_known)
+    )
+    for table in schema.tables:
         # MySQL, Postgres and SQL Server DDL that SQLite rejects is reloaded as names only.
-        if load(statement) or (table and load(_portable_ddl(table))):
-            db.tables += 1
-        if table:
-            db.columns[table.name.lower()] = {c["name"].lower(): "text" for c in table.columns}
-            if table.qualifier:
-                db.qualifiers.add(table.qualifier.lower())
-    for statement in sqlparse.split(schema_text or ""):
-        if re.match(r"\s*CREATE\s+(?:TEMP(?:ORARY)?\s+)?VIEW\b", statement, re.IGNORECASE):
-            db.has_views = load(statement) or db.has_views
+        if (table.ddl and load(table.ddl)) or load(_portable_ddl(table)):
+            loaded(table)
+    for statement in schema.unread_tables:
+        db.tables += load(statement)
+    for statement in schema.views:
+        view = _load_view(conn, statement, dialect)
+        if view:
+            loaded(view)
     conn.set_authorizer(_allow(_QUERY_OPS))
     return db
+
+
+def _load_view(conn: sqlite3.Connection, statement: str, dialect: Optional[str]) -> Optional[TableInfo]:
+    """Load a view under the names it exposes, asking SQLite to expand SELECT *. None if they stay unknown."""
+    parsed = parse_view(statement, dialect)
+    if not parsed:
+        return None
+    view, query = parsed
+    try:
+        if view.columns:
+            conn.execute(_portable_ddl(view))
+        else:
+            for table in query.find_all(exp.Table):
+                table.set("db", None)
+            conn.execute(f"CREATE VIEW {_quoted(view.name)} AS {query.sql('sqlite')}")
+            for _, name, *_ in conn.execute(f"PRAGMA table_info({_quoted(view.name)})"):
+                view.add_column(name, "")
+    except sqlite3.Error:
+        return None
+    return view
 
 
 def resolution_errors(db: SchemaDB, sql: str) -> List[str]:
@@ -135,7 +160,7 @@ def _literal_projections(db: SchemaDB, sql: str) -> List[str]:
     query that would return the word "salary" on every row (and that Postgres would reject).
     Only selected columns are examined: country = "DE" is a common, working way to write a value.
     """
-    if '"' not in sql or db.dialect == "mysql" or db.has_views or len(db.columns) != db.expected_tables:
+    if '"' not in sql or db.dialect == "mysql" or len(db.columns) != db.expected_tables:
         return []
     try:
         tree = sqlglot.parse_one(sql, read="sqlite")
@@ -165,7 +190,7 @@ def _resolve_with_sqlglot(db: SchemaDB, sql: str, blamed: Optional[str]) -> Opti
     `blamed` is the column SQLite could not find. A dialect only clears it by reading it as
     something other than a column, such as the unit in DATEDIFF(day, ...).
     """
-    if db.has_views or len(db.columns) != db.expected_tables:
+    if len(db.columns) != db.expected_tables:
         return None
     first_errors = None
     for dialect in (db.dialect,) if db.dialect else DDL_DIALECTS:

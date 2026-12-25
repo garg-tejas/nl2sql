@@ -261,7 +261,7 @@ def test_http_errors_keep_their_status(client):
 def test_the_demo_schema_reaches_the_model_whole_and_is_checked(client):
     page = client.get("/").get_data(as_text=True)
     demo = re.search(r'<textarea id="schema-input"[^>]*>(.*?)</textarea', page, re.DOTALL).group(1)
-    tables = {table.name: [c["name"] for c in table.columns] for table in parse_schema(demo)}
+    tables = {table.name: [c["name"] for c in table.columns] for table in parse_schema(demo).tables}
     assert len(tables) == 11 and len(tables["Customer"]) == 13
     database = build_schema_db(demo)
     try:

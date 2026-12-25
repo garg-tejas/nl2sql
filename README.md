@@ -22,7 +22,7 @@ request ─► input guard ─► schema parse ─► reasoning (CoT) ─► SQL
 | Stage | What it does |
 | --- | --- |
 | Input guard | Injection patterns, typoglycemia variants and Base64/hex payload decoding on both the question and the schema; length and shape limits at the API |
-| Schema processing | Parses `CREATE TABLE` from SQLite, PostgreSQL, MySQL or SQL Server into tables, columns, primary and foreign keys (inline, composite or table-level), and renders a structured prompt with a relationship summary; a table it cannot read is passed through as raw DDL, never dropped |
+| Schema processing | Parses `CREATE TABLE` from SQLite, PostgreSQL, MySQL or SQL Server into tables, columns, primary and foreign keys (inline, composite or table-level), and renders a structured prompt with a relationship summary; `ALTER TABLE` columns and keys are folded in, and views are shown and checked too; a statement it cannot read is passed through as raw DDL, never dropped |
 | Reasoning | Numbered plan: tables, columns, join conditions, filters, aggregations, NULL and duplicate handling |
 | Generation | SQL from the plan, for a target dialect if you name one; code-fence aware extraction |
 | Read-only guard | Token-level check that the output is exactly one `SELECT` / `WITH … SELECT` with no DML, DDL, `INTO`, `ATTACH` or `PRAGMA`, including DML hidden inside CTEs; a violation is rejected, never "corrected". A second layer checks the syntax tree under eight dialects and blocks functions with side effects (`pg_read_file`, `LOAD_FILE`, `dblink`, `pg_sleep`, `xp_cmdshell`, …), row locks and MySQL executable comments |
@@ -35,7 +35,7 @@ request ─► input guard ─► schema parse ─► reasoning (CoT) ─► SQL
 - **Safety is enforced in code, not in the prompt.** The prompts ask for `SELECT` only, but the guarantee comes from the read-only guard, which parses the generated SQL. What cannot be parsed cannot be shown to be read-only, so it is withheld.
 - **One query can mean two things.** `SELECT 'a\'; DROP TABLE t; -- '` is a single string to MySQL, but a `SELECT` followed by a `DROP` to PostgreSQL. The guard does not guess which engine you use: it rejects SQL that any supported dialect reads as unsafe.
 - **Validation is grounded in the real schema.** Checking identifiers with an actual planner avoids false alarms that regex checks produce (CTE names, aliases, subqueries) and gives the corrector a precise error instead of a guess.
-- **Dialect-aware by omission.** Only resolution errors, and SQL that no dialect can parse, trigger corrections, so valid MySQL or Postgres functions are never rewritten because SQLite does not know them. DDL that SQLite rejects (`SERIAL`, `AUTO_INCREMENT`, `ENUM`, `[dbo].[t]`) is reloaded as table and column names, so checking still works. If any `CREATE TABLE` in the schema cannot load into SQLite even then, table and column checks are skipped and the response says so (`verification.schema_checked: false`).
+- **Dialect-aware by omission.** Only resolution errors, and SQL that no dialect can parse, trigger corrections, so valid MySQL or Postgres functions are never rewritten because SQLite does not know them. DDL that SQLite rejects (`SERIAL`, `AUTO_INCREMENT`, `ENUM`, `[dbo].[t]`) is reloaded as table and column names, so checking still works. If any table or view in the schema cannot load into SQLite even then, table and column checks are skipped and the response says so (`verification.schema_checked: false`).
 - **Inputs are not rewritten.** The sanitiser normalises whitespace and runaway repeated letters, and leaves digits alone, so `1000000` reaches the model intact.
 - **Upstream failures are typed.** Authentication, rate-limit, timeout and not-found errors map to distinct messages and a `502`; the client has a 60 s timeout and bounded retries.
 
@@ -58,7 +58,7 @@ request ─► input guard ─► schema parse ─► reasoning (CoT) ─► SQL
 | --- | --- |
 | `400` | Malformed body, unknown dialect, blocked input (`security_blocked: true`), or generated SQL rejected as not read-only or not parseable |
 | `413` | Input over the length limit |
-| `502` | Model API unavailable, rate limited, or timed out |
+| `502` | Model API unavailable, rate limited, or timed out. If only the explanation fails, the verified SQL is still returned, with an empty `answer` |
 
 `GET /health` is a liveness probe.
 
@@ -98,13 +98,13 @@ uv run python benchmarks/run_benchmark.py --num-samples 100 --llm-judge \
   --execution --databases-dir benchmarks/spider/database
 ```
 
-Reports record the protocol versions used for each metric, the model and settings, the dataset checksum, and a 95% confidence interval for every execution score. Execution is scored twice: under the strict protocol above, and with Spider's published conventions (column order ignored, `1` = `1.0`). A query that errors or is refused counts as wrong, so failures cannot raise the score.
+Reports record the protocol versions used for each metric, the model and settings, the dataset checksum, and a 95% confidence interval for every execution score. Execution is scored twice: under the strict protocol above, and with Spider's published conventions (column order ignored, `1` = `1.0`). A query that errors or is refused counts as wrong, so failures cannot raise the score. A judge call that fails is counted separately (`llm_judge_error_count`), not as a wrong answer.
 
 Useful flags: `--full` runs all 1,034 dev questions, `--workers N` asks several at once, `--predictions run.jsonl` makes a run resumable and lets it be rescored without calling the model again, and `--no-reasoning` measures the pipeline without its planning stage.
 
 ## Quality gates
 
-CI runs `ruff` and the test suite. The 172 tests run offline with a scripted stand-in for the model, and cover the read-only guard (allowed and rejected statements, CTE-hidden DML, stacked statements, dialect-confusion and side-effect-function bypasses), schema validation (unknown and ambiguous columns, CTEs, MySQL, PostgreSQL and SQL Server DDL, dialect fallbacks, authorizer behaviour), the correction loop and its budget, request validation and error mapping in the Flask app, the injection filter, the text normaliser, the execution evaluator and the benchmark runner.
+CI runs `ruff` and the test suite. The 210 tests run offline with a scripted stand-in for the model, and cover the read-only guard (allowed and rejected statements, CTE-hidden DML, stacked statements, dialect-confusion and side-effect-function bypasses), schema validation (unknown and ambiguous columns, CTEs, MySQL, PostgreSQL and SQL Server DDL, dialect fallbacks, authorizer behaviour), the correction loop and its budget, request validation and error mapping in the Flask app, the injection filter, the text normaliser, the execution evaluator and the benchmark runner.
 
 ```bash
 uv sync
