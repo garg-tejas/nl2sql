@@ -20,6 +20,9 @@ from .evaluators import evaluate_exact_match
 from .core.normalizer import TEXT_MATCH_PROTOCOL
 
 
+RESULTS_DIR = Path(__file__).parent / "results"
+
+
 class PredictionStore:
     """Append-only JSONL of predictions, so a run can resume or be rescored without the model.
 
@@ -31,7 +34,11 @@ class PredictionStore:
         self.path = Path(path)
         self.saved: Dict[tuple, Dict] = {}
         if self.path.exists():
-            header, *lines = self.path.read_text(encoding="utf-8").splitlines() or ["{}"]
+            text = self.path.read_text(encoding="utf-8")
+            if text and not text.endswith("\n"):  # or the next entry would be glued to the cut-off line
+                with self.path.open("a", encoding="utf-8") as f:
+                    f.write("\n")
+            header, *lines = text.splitlines() or ["{}"]
             if json.loads(header) != settings:
                 raise ValueError(f"{path} was written with different settings: {header}")
             for line in lines:
@@ -100,7 +107,7 @@ class SpiderBenchmark:
         seed: int = 42,
         verbose: bool = True,
         save_results: bool = True,
-        output_dir: str = "benchmarks/results",
+        output_dir: Path = RESULTS_DIR,
         use_llm_judge: bool = False,
         workers: int = 1,
         predictions_path: Optional[str] = None,
@@ -238,6 +245,7 @@ class SpiderBenchmark:
                 predicted_sql=result.predicted_sql,
                 client=self._judge_client
             )
+            report.llm_judge_error_count += judge_result.is_equivalent is None
             result.llm_judge_match = judge_result.is_equivalent
             result.llm_judge_score = judge_result.score
             result.llm_judge_reasoning = judge_result.reasoning
@@ -269,7 +277,7 @@ class SpiderBenchmark:
         """Legacy field: recognize a statement type, not full SQL validity."""
         try:
             import sqlparse
-            parsed = sqlparse.parse(sql)
+            parsed = sqlparse.parse(sql.lstrip("( \t\r\n"))  # sqlparse has no type for "(SELECT ...)"
             return len(parsed) > 0 and parsed[0].get_type() != 'UNKNOWN'
         except Exception:
             return False
@@ -304,6 +312,7 @@ class SpiderBenchmark:
         if self._use_llm_judge:
             print(f"  LLM Judge Match:     {report.llm_judge_accuracy * 100:.2f}%")
             print(f"  LLM Judge Avg Score: {report.llm_judge_avg_score:.2f}/5")
+            print(f"  LLM Judge Failures:  {report.llm_judge_error_count} (not scored)")
         
         if self._use_execution:
             for label, count, rate in (
@@ -321,7 +330,7 @@ class SpiderBenchmark:
         print(f"  Avg Latency:         {report.avg_latency_ms:.0f}ms")
         print("=" * 60)
     
-    def _save_results(self, report: BenchmarkReport, output_dir: str):
+    def _save_results(self, report: BenchmarkReport, output_dir: Path):
         """Save results to JSON file."""
         output_path = Path(output_dir)
         output_path.mkdir(parents=True, exist_ok=True)

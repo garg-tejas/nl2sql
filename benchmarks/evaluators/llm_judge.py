@@ -14,12 +14,13 @@ Key principles applied:
 import re
 import json
 from dataclasses import dataclass
+from typing import Optional
 
 
 @dataclass
 class JudgeResult:
     """Result of LLM judge evaluation."""
-    is_equivalent: bool
+    is_equivalent: Optional[bool]  # None when the judge call failed or its reply was unusable
     confidence: str  # "high", "medium", "low"
     score: int  # 0-5 scale
     reasoning: str
@@ -158,15 +159,7 @@ def parse_judge_response(response: str) -> dict:
             except json.JSONDecodeError:
                 pass
     
-    # Return default structure on parse failure
-    return {
-        "total_score": 0,
-        "is_equivalent": False,
-        "confidence": "low",
-        "summary": "Failed to parse judge response",
-        "analysis": {},
-        "parse_error": True
-    }
+    raise ValueError("no JSON object in the reply")
 
 
 def judge_sql_equivalence(
@@ -203,20 +196,25 @@ def judge_sql_equivalence(
         
         # Parse response
         result = parse_judge_response(response)
-        
+        # Models sometimes quote the values: "false" must not count as a match.
+        verdict = {"true": True, "false": False}[str(result["is_equivalent"]).lower()]
+        score = int(result["total_score"])
+        if not 0 <= score <= 5:
+            raise ValueError(f"score {score} is outside 0-5")
+
         return JudgeResult(
-            is_equivalent=result.get("is_equivalent", False),
+            is_equivalent=verdict,
             confidence=result.get("confidence", "low"),
-            score=result.get("total_score", 0),
+            score=score,
             reasoning=result.get("summary", ""),
             components_analysis=result.get("analysis", {})
         )
-        
+
     except Exception as e:
         return JudgeResult(
-            is_equivalent=False,
+            is_equivalent=None,
             confidence="low",
             score=0,
-            reasoning=f"Judge error: {str(e)}",
+            reasoning=f"Judge error: {type(e).__name__}: {e}",
             components_analysis={}
         )

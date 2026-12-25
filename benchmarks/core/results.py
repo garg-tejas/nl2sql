@@ -48,6 +48,7 @@ class BenchmarkReport:
     execution_match_count: int = 0
     llm_judge_match_count: int = 0
     llm_judge_total_score: int = 0
+    llm_judge_error_count: int = 0  # judge calls that failed; left out of the judge accuracy
     valid_sql_count: int = 0
     error_count: int = 0
     total_latency_ms: float = 0.0
@@ -119,6 +120,7 @@ class BenchmarkReport:
             ),
             "llm_judge_accuracy": round(self.llm_judge_accuracy * 100, 2),
             "llm_judge_avg_score": round(self.llm_judge_avg_score, 2),
+            "llm_judge_error_count": self.llm_judge_error_count,
             "valid_sql_rate": round(self.valid_sql_rate * 100, 2),
             "error_count": self.error_count,
             "samples_corrected": sum(1 for r in self.results if r.corrections_made),

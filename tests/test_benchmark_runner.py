@@ -12,7 +12,7 @@ from benchmarks.download_spider import extract_databases
 from benchmarks.evaluators.execution import ExecutionEvaluator, spider_style_match
 from benchmarks.offline_eval import evaluate
 from benchmarks.run_benchmark import build_parser
-from benchmarks.spider_benchmark import SpiderBenchmark
+from benchmarks.spider_benchmark import RESULTS_DIR, PredictionStore, SpiderBenchmark
 from pipeline.schema_check import build_schema_db
 from utils.openai_client import LLMError
 
@@ -113,6 +113,48 @@ def test_run_resumes_from_saved_predictions_and_retries_only_api_failures(spider
     assert asked == ["Order ids?"] and report.execution_accuracy == 1.0
     with pytest.raises(ValueError, match="different settings"):
         run(spider, answers, predictions_path=path, settings={"model": "b"})
+
+
+def test_prediction_after_an_interrupted_write_survives_the_next_resume(tmp_path):
+    path = tmp_path / "predictions.jsonl"
+    samples = [{"db_id": "d", "question": q} for q in ("q1", "q2", "q3")]
+    PredictionStore(str(path), {}).add(samples[0], {"sql": "1"})
+    with path.open("a") as f:
+        f.write('{"db_id": "d", "quest')
+    store = PredictionStore(str(path), {})
+    store.add(samples[1], {"sql": "2"})
+    store.add(samples[2], {"sql": "3"})
+    resumed = PredictionStore(str(path), {})
+    assert [resumed.get(s)["sql"] for s in samples] == ["1", "2", "3"]
+
+
+def judged(spider, monkeypatch, reply):
+    class Judge:
+        def generate_text(self, *_, **__):
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+    monkeypatch.setattr("benchmarks.evaluators.llm_judge.create_judge_client", Judge)
+    # Parenthesised, so it is never an exact text match and has to be recognised as SQL.
+    return run(spider, lambda q, s: f"({answers(q, s)})", use_llm_judge=True)
+
+
+@pytest.mark.parametrize("reply", [LLMError("Rate limit exceeded."), "no idea", "[]", '{"is_equivalent": true}'])
+def test_failed_judge_calls_are_counted_not_scored_as_wrong(spider, monkeypatch, reply):
+    report = judged(spider, monkeypatch, reply)
+    assert report.llm_judge_error_count == 3 and report.to_dict()["llm_judge_error_count"] == 3
+    assert all(result.llm_judge_match is None for result in report.results)
+
+
+def test_quoted_judge_values_are_read_as_what_they_say(spider, monkeypatch):
+    report = judged(spider, monkeypatch, '{"is_equivalent": "false", "total_score": "3"}')
+    assert report.llm_judge_accuracy == 0 and report.llm_judge_avg_score == 3
+    assert report.valid_sql_rate == 1
+
+
+def test_results_folder_does_not_depend_on_the_working_directory():
+    assert RESULTS_DIR.is_absolute() and RESULTS_DIR.parts[-2:] == ("benchmarks", "results")
 
 
 def test_spider_style_match_ignores_column_order_and_numeric_type():
