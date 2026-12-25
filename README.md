@@ -82,6 +82,30 @@ uv run python benchmarks/download_spider.py --databases      # about 200 MB, che
 uv run python benchmarks/offline_eval.py                     # no model, no API key
 ```
 
+### Accuracy: the pipeline against a single prompt
+
+Spider dev, December 2026, scored with [Spider's execution evaluator](https://github.com/taoyds/test-suite-sql-eval) (one database per schema, `DISTINCT` ignored, its default). The baseline is one call with the `CREATE TABLE` statements and the question. Temperature 0.1, models served through the Hugging Face router.
+
+| Model | Questions | Single prompt | Full pipeline | Pipeline with `--no-reasoning` |
+| --- | --- | --- | --- | --- |
+| DeepSeek-V4.1-Flash | 1,034 | **80.5%** | 76.3% | 80.9% |
+| GLM-4.7-Flash (the app's default model) | 120, random | 81.7% | 80.8% | 82.5% |
+| Llama-3.1-8B-Instruct | 1,034 | **70.1%** | 43.7% | 64.8% |
+
+- **The pipeline does not improve accuracy.** Against the single prompt it is 4.2 points lower on DeepSeek (95% interval 2.2 to 6.1) and 26.4 lower on Llama (23.2 to 29.6). On 120 questions GLM shows no measurable difference (-8.3 to +6.7).
+- **The planning stage is the cause.** Removing it gains 4.5 points on DeepSeek and 21.1 on Llama. Plans lead the model to select columns that were not asked for: 51 of the pipeline's DeepSeek failures (109 on Llama) return the right rows with extra columns, against 11 (14) for the single prompt.
+- What the pipeline adds is the read-only guard, the schema check and a plan the user can read, not a higher score. Corrections almost never fired on DeepSeek or GLM.
+
+Every prediction and verdict is in `benchmarks/reports/compare_*.json`. To repeat a run:
+
+```bash
+uv run python benchmarks/download_spider.py --databases
+git clone https://github.com/taoyds/test-suite-sql-eval ../spider-eval   # needs sqlparse and tqdm
+ZAI_BASE_URL=https://router.huggingface.co/v1 ZAI_API_KEY=$HF_TOKEN uv run --with tqdm \
+  python benchmarks/compare_baseline.py --model deepseek-ai/DeepSeek-V4.1-Flash:wafer \
+  --out benchmarks/results/deepseek.jsonl --budget 1.0 --official-eval ../spider-eval
+```
+
 ## Evaluation harness
 
 `benchmarks/` evaluates the pipeline on the Spider dataset with three independent scorers:
@@ -139,6 +163,7 @@ pipeline/
   verifier.py           validate and correct loop
   answer_generator.py   plain-English explanation
 benchmarks/             Spider evaluation (text, execution, judge)
+  compare_baseline.py   single prompt against the pipeline
   offline_eval.py       measures the guard, schema check and scorer without a model
   reports/              committed results
 tests/                  offline test suite
