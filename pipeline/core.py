@@ -156,9 +156,11 @@ class NL2SQLPipeline:
             # Step 6: Generate human-readable answer (optional)
             answer = ""
             if include_answer:
-                answer = generate_answer(question, final_sql, plan)
-                # Security: Validate answer output
-                answer = self.security.validate_output(answer)
+                try:
+                    # Security: Validate answer output
+                    answer = self.security.validate_output(generate_answer(question, final_sql, plan))
+                except LLMError as exc:  # the verified SQL is still worth returning
+                    logger.warning("Explanation failed: %s", exc)
             
             return PipelineResult(
                 success=True,
@@ -173,9 +175,6 @@ class NL2SQLPipeline:
 
         except LLMError as e:
             return PipelineResult(success=False, error=str(e), upstream_error=True)
-        except Exception:
-            logger.exception("Pipeline failed")
-            return PipelineResult(success=False, error="The query could not be generated.")
     
     def generate_sql_only(self, question: str, schema: str) -> str:
         """

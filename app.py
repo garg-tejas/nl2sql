@@ -4,6 +4,7 @@ import logging
 import os
 
 from flask import Flask, abort, jsonify, render_template, request, send_from_directory
+from werkzeug.exceptions import HTTPException
 
 from config import ENABLE_SECURITY_LOGGING, MAX_INPUT_LENGTH
 from pipeline.core import NL2SQLPipeline
@@ -73,19 +74,9 @@ def health():
     return jsonify({"status": "ok"})
 
 
-@app.errorhandler(404)
-def not_found(_):
-    return _error("Not found.", 404)
-
-
-@app.errorhandler(405)
-def method_not_allowed(_):
-    return _error("Method not allowed.", 405)
-
-
-@app.errorhandler(413)
-def too_large(_):
-    return _error("Request body too large.", 413)
+@app.errorhandler(HTTPException)
+def http_error(exc):
+    return _error(f"{exc.name}.", exc.code)
 
 
 @app.errorhandler(Exception)

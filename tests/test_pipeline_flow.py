@@ -142,7 +142,7 @@ def test_sql_that_never_parses_is_withheld_but_not_called_an_attack(llm):
 
 
 def test_plan_mentioning_a_password_column_still_reaches_generation(llm, monkeypatch):
-    plan = "1. Use users. 2. Filter where password = NULL."
+    plan = "1. Use users. 2. Filter where password = hunter2."
     prompts = []
 
     class Recorder(FakeLLM):
@@ -170,6 +170,18 @@ def test_dialect_reaches_the_prompts_and_is_validated(llm):
     assert sum("Target SQL dialect: PostgreSQL" in p for p in prompts) == 2  # generation and correction
     refused = NL2SQLPipeline().generate("Names?", SCHEMA, dialect="cobol")
     assert not refused.success and "Unsupported dialect" in refused.error
+
+
+def test_explanation_failure_still_returns_the_verified_sql(llm):
+    class NoExplanation(FakeLLM):
+        def generate_text(self, prompt, **kwargs):
+            if "human-readable explanation" in prompt:
+                raise LLMError("Rate limit exceeded.")
+            return super().generate_text(prompt, **kwargs)
+
+    llm(NoExplanation("SELECT name FROM customers"))
+    result = NL2SQLPipeline().generate("Names?", SCHEMA)
+    assert result.success and result.is_valid and "name" in result.sql and result.answer == ""
 
 
 def test_ablation_skips_only_the_planning_call(llm):
@@ -232,6 +244,18 @@ def test_unknown_route_and_static_traversal_are_json_404(client):
     assert client.get("/nope").status_code == 404
     assert client.get("/..%2f..%2fconfig.py").status_code == 404
     assert client.get("/health").get_json() == {"status": "ok"}
+
+
+def test_unexpected_crash_is_a_500(client, monkeypatch):
+    monkeypatch.setattr("pipeline.core.format_schema_for_prompt", lambda *_: 1 / 0)
+    res = client.post("/generate", json={"schema": SCHEMA, "question": "Customer names?"})
+    assert res.status_code == 500 and res.get_json()["success"] is False
+
+
+def test_http_errors_keep_their_status(client):
+    assert client.get("/styles.css", headers={"Range": "bytes=9999999-"}).status_code == 416
+    res = client.post("/health")
+    assert res.status_code == 405 and res.get_json()["error"] == "Method Not Allowed."
 
 
 def test_the_demo_schema_reaches_the_model_whole_and_is_checked(client):

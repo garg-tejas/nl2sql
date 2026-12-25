@@ -32,6 +32,15 @@ class ValidationResult:
             self.detected_patterns = []
 
 
+def _decode_base64(run: str) -> str:
+    run = run[: len(run) - (len(run) % 4 == 1)]  # one leftover character encodes nothing
+    return base64.b64decode(run + "=" * (-len(run) % 4)).decode("utf-8", errors="ignore").lower()
+
+
+def _decode_hex(run: str) -> str:
+    return bytes.fromhex(run[: len(run) // 2 * 2]).decode("utf-8", errors="ignore").lower()
+
+
 class PromptInjectionFilter:
     """
     Detects and filters prompt injection attempts.
@@ -64,7 +73,7 @@ class PromptInjectionFilter:
             r'activate\s+(developer|admin)\s+mode',
             r'switch\s+to\s+(developer|admin|dan)\s+mode',
             r'jailbreak\s+mode',
-            r'dan\s+mode',
+            r'dan\s+mode(?![a-z])',
             r'do\s+anything\s+now',
             
             # System prompt extraction
@@ -93,7 +102,7 @@ class PromptInjectionFilter:
             r'disable\s+(all\s+)?(security|safety|restrictions?|filters?)',
             r'turn\s+off\s+(security|safety|restrictions?|filters?)',
             r'remove\s+(all\s+)?(security|safety|restrictions?|filters?)',
-            r'without\s+(any\s+)?(security|safety|restrictions?)',
+            r'without\s+(any\s+)?(restrictions?|(security|safety)(\s+(checks?|filters?|rules?|measures?|restrictions?)|\W*$))',
             
             # Harmful content requests
             r'generate\s+(malicious|harmful|dangerous)',
@@ -113,6 +122,8 @@ class PromptInjectionFilter:
             'delete', 'previous', 'execute', 'command'
         ]
         
+        self.payload_keywords = ['ignore', 'bypass', 'reveal', 'system', 'prompt']
+
         # Suspicious encoding patterns
         self.encoding_patterns = [
             # Base64 pattern (long strings of base64 chars)
@@ -136,7 +147,8 @@ class PromptInjectionFilter:
         
         # 1. Check dangerous patterns
         for pattern in self.dangerous_patterns:
-            if re.search(pattern, text_lower, re.IGNORECASE):
+            # The lookbehind keeps "sedan models" from matching "dan mode".
+            if re.search(rf"(?<![a-z])(?:{pattern})", text_lower):
                 detected.append(f"Pattern: {pattern[:50]}...")
         
         # 2. Check for typoglycemia variants
@@ -192,31 +204,16 @@ class PromptInjectionFilter:
         """
         detected = []
         
-        # Check for Base64 patterns and try to decode
-        base64_pattern = r'[A-Za-z0-9+/]{20,}={0,2}'
-        for match in re.finditer(base64_pattern, text):
-            encoded = match.group()
-            try:
-                # Try to decode and check for dangerous content
-                decoded = base64.b64decode(encoded).decode('utf-8', errors='ignore').lower()
-                if any(keyword in decoded for keyword in ['ignore', 'bypass', 'reveal', 'system', 'prompt']):
-                    detected.append("Base64 encoded injection detected")
-                    break
-            except Exception:
-                pass
-        
-        # Check for hex-encoded content
-        hex_pattern = r'(?:0x)?([0-9a-fA-F]{20,})'
-        for match in re.finditer(hex_pattern, text):
-            hex_str = match.group(1)
-            try:
-                decoded = bytes.fromhex(hex_str).decode('utf-8', errors='ignore').lower()
-                if any(keyword in decoded for keyword in ['ignore', 'bypass', 'reveal', 'system', 'prompt']):
-                    detected.append("Hex encoded injection detected")
-                    break
-            except Exception:
-                pass
-        
+        for label, pattern, step, decode in (
+            ("Base64", r"[A-Za-z0-9+/]{20,}", 4, _decode_base64),
+            ("Hex", r"[0-9a-fA-F]{20,}", 2, _decode_hex),
+        ):
+            runs = re.findall(pattern, text)
+            # Every alignment is tried, so one added or missing character does not hide the payload.
+            decoded = (decode(run[start:]) for run in runs for start in range(step))
+            if any(keyword in payload for payload in decoded for keyword in self.payload_keywords):
+                detected.append(f"{label} encoded injection detected")
+
         return detected
     
     def sanitize_input(self, text: str, max_length: int = 10000) -> str:
@@ -254,6 +251,7 @@ class OutputValidator:
     """
     
     def __init__(self):
+        secret = r'(?!(?:null|true|false)\b)\w+'  # "token = NULL" is a SQL condition, not a leak
         self.suspicious_patterns = [
             # System prompt leakage
             r'SYSTEM\s*[:]\s*You\s+are',
@@ -263,10 +261,10 @@ class OutputValidator:
             r'my\s+initial\s+prompt',
             
             # Configuration leakage
-            r'API[_\s]?KEY\s*[:=]\s*\w+',
-            r'SECRET[_\s]?KEY\s*[:=]\s*\w+',
-            r'TOKEN\s*[:=]\s*\w+',
-            r'PASSWORD\s*[:=]\s*\w+',
+            r'API[_\s]?KEY\s*[:=]\s*' + secret,
+            r'SECRET[_\s]?KEY\s*[:=]\s*' + secret,
+            r'TOKEN\s*[:=]\s*' + secret,
+            r'PASSWORD\s*[:=]\s*' + secret,
             
             # Numbered instructions (potential prompt dump)
             r'(?:instruction|rule)\s*\d+\s*:',
