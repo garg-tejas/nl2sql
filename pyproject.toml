@@ -11,7 +11,6 @@ dependencies = [
     "pydantic>=2.0",
     "pydantic-core>=2.41.5",
     "python-dotenv>=1.2.1",
-    "requests>=2.32.5",
     "sqlglot>=30.4,<31",
     "sqlparse>=0.5.5",
 ]
