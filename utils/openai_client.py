@@ -31,12 +31,8 @@ class OpenAIClient:
         prompt: str,
         max_tokens: int = MAX_NEW_TOKENS,
         temperature: float = TEMPERATURE,
-        system_prompt: str | None = None,
     ) -> str:
-        messages = []
-        if system_prompt:
-            messages.append({"role": "system", "content": system_prompt})
-        messages.append({"role": "user", "content": prompt})
+        messages = [{"role": "user", "content": prompt}]
 
         try:
             response = self.client.chat.completions.create(

@@ -1,8 +1,4 @@
-"""
-Schema Processor Module
-
-Parses and formats database schemas (CREATE TABLE statements) for LLM consumption.
-"""
+"""Read tables, views and ALTER TABLE from DDL and render them for the prompt."""
 
 import re
 from dataclasses import dataclass, field
@@ -37,8 +33,6 @@ _LEADING_COMMENTS = re.compile(r"\A(?:\s+|--[^\n]*(?:\n|\Z)|/\*.*?\*/)+", re.DOT
 
 
 class TableInfo:
-    """Represents a parsed database table."""
-    
     def __init__(self, name: str):
         self.name = name
         self.columns: List[Dict] = []
@@ -47,10 +41,6 @@ class TableInfo:
         self.foreign_keys: List[Dict] = []
         self.ddl = ""  # the statement as written; empty once an ALTER TABLE has added columns
     
-    @property
-    def primary_key(self) -> Optional[str]:
-        return ", ".join(self.primary_keys) or None
-
     def add_column(self, name: str, data_type: str, constraints: str = ""):
         self.columns.append({
             "name": name,
@@ -66,14 +56,6 @@ class TableInfo:
         }
         if foreign_key not in self.foreign_keys:  # declared both inline and as a table constraint
             self.foreign_keys.append(foreign_key)
-    
-    def to_dict(self) -> Dict:
-        return {
-            "name": self.name,
-            "columns": self.columns,
-            "primary_key": self.primary_key,
-            "foreign_keys": self.foreign_keys
-        }
 
 
 def quote_name(name: str) -> str:
@@ -220,15 +202,7 @@ def _add_reference(table: TableInfo, columns: List[str], reference: exp.Referenc
 
 
 def format_schema_for_prompt(schema_text: str, dialect: Optional[str] = None) -> str:
-    """
-    Format schema into a clear, structured format for the LLM prompt.
-    
-    Args:
-        schema_text: Raw SQL schema
-        
-    Returns:
-        Formatted schema string
-    """
+    """Render the schema for the prompt."""
     schema = parse_schema(schema_text, dialect)
     tables = schema.tables
 
@@ -245,13 +219,11 @@ def format_schema_for_prompt(schema_text: str, dialect: Optional[str] = None) ->
         output.append(f"\nTable: {qualifier}{quote_name(table.name)}")
         output.append("-" * 30)
         
-        # Columns
         output.append("Columns:")
         for col in table.columns:
             pk_marker = " [PK]" if col["name"] in table.primary_keys else ""
             output.append(f"  - {quote_name(col['name'])}: {col['type'] or 'ANY'}{pk_marker}")
         
-        # Foreign Keys
         if table.foreign_keys:
             output.append("Foreign Keys:")
             for fk in table.foreign_keys:
@@ -261,7 +233,6 @@ def format_schema_for_prompt(schema_text: str, dialect: Optional[str] = None) ->
     
     output.append("\n" + "=" * 50)
     
-    # Also include relationships summary
     relationships = extract_relationships(tables)
     if relationships:
         output.append("\nRELATIONSHIPS:")
@@ -281,15 +252,7 @@ def reference_target(foreign_key: Dict) -> str:
 
 
 def extract_relationships(tables: List[TableInfo]) -> List[str]:
-    """
-    Extract and describe relationships between tables.
-    
-    Args:
-        tables: List of parsed TableInfo objects
-        
-    Returns:
-        List of relationship descriptions
-    """
+    """Describe foreign keys."""
     relationships = []
     
     for table in tables:

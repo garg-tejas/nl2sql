@@ -1,10 +1,3 @@
-"""
-Spider Benchmark Runner
-
-Main benchmark runner that coordinates data loading, pipeline execution, and evaluation.
-Uses modular evaluators for different metrics.
-"""
-
 import hashlib
 import json
 import subprocess
@@ -16,8 +9,7 @@ from typing import Callable, Dict, Optional
 
 from .core import BenchmarkResult, BenchmarkReport, SpiderDataLoader
 from .core.results import wilson_interval
-from .evaluators import evaluate_exact_match
-from .core.normalizer import TEXT_MATCH_PROTOCOL
+from .core.normalizer import SQLNormalizer, TEXT_MATCH_PROTOCOL
 
 
 RESULTS_DIR = Path(__file__).parent / "results"
@@ -61,42 +53,23 @@ class PredictionStore:
 
 
 class SpiderBenchmark:
-    """Main benchmark runner for Spider evaluation."""
-    
-    def __init__(self, spider_dir: str, pipeline_func: Callable[[str, str], str] = None):
-        """
-        Args:
-            spider_dir: Path to Spider dataset directory
-            pipeline_func: Function that takes (question, schema) and returns SQL
-        """
+    def __init__(self, spider_dir: str, pipeline_func: Callable[[str, str], str]):
+        # pipeline_func takes (question, schema) and returns SQL text or a PipelineResult.
         self.loader = SpiderDataLoader(spider_dir)
         self.pipeline_func = pipeline_func
         self.spider_dir = Path(spider_dir)
         
-        # Optional evaluators (set via methods)
         self._use_llm_judge = False
         self._use_execution = False
         self._databases_dir = None
         self._judge_client = None
     
-    def set_pipeline(self, pipeline_func: Callable[[str, str], str]):
-        """Set the pipeline function to benchmark."""
-        self.pipeline_func = pipeline_func
-    
-    def enable_llm_judge(self, enabled: bool = True):
-        """Enable LLM-as-judge evaluation."""
-        self._use_llm_judge = enabled
-        if enabled:
-            from .evaluators.llm_judge import create_judge_client
-            self._judge_client = create_judge_client()
+    def enable_llm_judge(self):
+        self._use_llm_judge = True
+        from .evaluators.llm_judge import create_judge_client
+        self._judge_client = create_judge_client()
     
     def enable_execution_eval(self, databases_dir: str):
-        """
-        Enable execution accuracy evaluation.
-        
-        Args:
-            databases_dir: Path to Spider databases directory
-        """
         self._use_execution = True
         self._databases_dir = databases_dir
     
@@ -113,33 +86,12 @@ class SpiderBenchmark:
         predictions_path: Optional[str] = None,
         settings: Optional[Dict] = None,
     ) -> BenchmarkReport:
-        """
-        Run the benchmark.
-        
-        Args:
-            n_samples: Number of samples to evaluate
-            shuffle: Whether to shuffle samples
-            seed: Random seed for reproducibility
-            verbose: Whether to print progress
-            save_results: Whether to save results to file
-            output_dir: Directory to save results
-            use_llm_judge: Whether to use LLM as judge for semantic equivalence
-            workers: Number of questions sent to the model concurrently
-            predictions_path: JSONL file to resume from and append to
-            settings: Model settings to record in the report and the predictions file
-        
-        Returns:
-            BenchmarkReport with aggregated results
-        """
-        if self.pipeline_func is None:
-            raise ValueError("Pipeline function not set. Call set_pipeline() first.")
-        
+        """Run the benchmark; `settings` are recorded in the report and the predictions file."""
         if not self.loader.load():
             raise RuntimeError("Failed to load Spider dataset")
         
-        # Enable LLM judge if requested
         if use_llm_judge:
-            self.enable_llm_judge(True)
+            self.enable_llm_judge()
         
         samples = self.loader.get_samples(n_samples, shuffle, seed)
         report = BenchmarkReport()
@@ -213,7 +165,7 @@ class SpiderBenchmark:
             db_id=sample["db_id"],
             gold_sql=sample["query"],
             predicted_sql=sql,
-            exact_match=bool(sql) and evaluate_exact_match(sample["query"], sql),
+            exact_match=bool(sql) and SQLNormalizer.exact_match(sample["query"], sql),
             is_valid_sql=bool(sql) and self._is_valid_sql(sql),
             error=prediction["error"],
             latency_ms=prediction["latency_ms"],
@@ -229,7 +181,6 @@ class SpiderBenchmark:
         return result
 
     def _evaluate_llm_judge(self, result: BenchmarkResult, exact_match: bool, report: BenchmarkReport):
-        """Run LLM judge evaluation on a result."""
         if exact_match:
             # Exact match implies LLM judge match
             result.llm_judge_match = True
@@ -259,13 +210,9 @@ class SpiderBenchmark:
 
     
     def _evaluate_execution(self, result: BenchmarkResult, report: BenchmarkReport):
-        """Run execution accuracy evaluation."""
-        from .evaluators.execution import evaluate_execution_both
-        match, spider_style, message = evaluate_execution_both(
-            result.gold_sql,
-            result.predicted_sql,
-            result.db_id,
-            self._databases_dir
+        from .evaluators.execution import ExecutionEvaluator
+        _, match, message, spider_style = ExecutionEvaluator(self._databases_dir).evaluate_both(
+            result.gold_sql, result.predicted_sql, result.db_id
         )
         result.execution_match = match
         result.spider_style_match = spider_style
@@ -283,7 +230,6 @@ class SpiderBenchmark:
             return False
     
     def _print_config(self, n_samples: int):
-        """Print benchmark configuration."""
         print(f"\nRunning benchmark on {n_samples} samples...")
         if self._use_llm_judge:
             print("  LLM Judge: enabled")
@@ -292,7 +238,6 @@ class SpiderBenchmark:
         print("-" * 60)
     
     def _print_progress(self, current: int, total: int, report: BenchmarkReport):
-        """Print progress update."""
         em = report.exact_match_count / report.total_samples * 100
         if self._use_llm_judge:
             llm = report.llm_judge_accuracy * 100
@@ -302,7 +247,6 @@ class SpiderBenchmark:
             print(f"  [{current}/{total}] Exact Match: {em:.1f}%{execution} | Errors: {report.error_count}")
     
     def _print_report(self, report: BenchmarkReport):
-        """Print benchmark report."""
         print("\n" + "=" * 60)
         print("BENCHMARK RESULTS")
         print("=" * 60)
@@ -331,7 +275,6 @@ class SpiderBenchmark:
         print("=" * 60)
     
     def _save_results(self, report: BenchmarkReport, output_dir: Path):
-        """Save results to JSON file."""
         output_path = Path(output_dir)
         output_path.mkdir(parents=True, exist_ok=True)
         
@@ -390,9 +333,6 @@ def create_pipeline_wrapper(use_reasoning: bool = True):
     Uses the same core pipeline as app.py to ensure identical behavior; use_reasoning=False
     skips the planning stage so its contribution can be measured.
     """
-    import sys
-    sys.path.insert(0, str(Path(__file__).parent.parent))
-
     from pipeline.core import NL2SQLPipeline
     from utils.openai_client import LLMError
 

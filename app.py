@@ -3,7 +3,7 @@
 import logging
 import os
 
-from flask import Flask, abort, jsonify, render_template, request, send_from_directory
+from flask import Flask, jsonify, render_template, request
 from werkzeug.exceptions import HTTPException
 
 from config import ENABLE_SECURITY_LOGGING, MAX_INPUT_LENGTH
@@ -12,13 +12,10 @@ from pipeline.core import NL2SQLPipeline
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
 
-app = Flask(__name__)
+app = Flask(__name__, static_folder="public", static_url_path="")
 app.config["MAX_CONTENT_LENGTH"] = 4 * MAX_INPUT_LENGTH
 
 pipeline = NL2SQLPipeline(enable_security_logging=ENABLE_SECURITY_LOGGING)
-
-STATIC_EXTENSIONS = (".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".eot")
-
 
 def _error(message: str, status: int, **extra):
     return jsonify({"success": False, "error": message, **extra}), status
@@ -83,17 +80,6 @@ def http_error(exc):
 def unexpected(exc):
     logger.exception("Unhandled error: %s", exc)
     return _error("An unexpected error occurred.", 500)
-
-
-# Registered last so the specific routes above win; mirrors how Vercel serves public/.
-@app.route("/<path:filename>")
-def serve_public(filename):
-    if not filename.lower().endswith(STATIC_EXTENSIONS):
-        abort(404)
-    public_dir = os.path.join(os.path.dirname(__file__), "public")
-    if not os.path.isfile(os.path.join(public_dir, filename)):
-        abort(404)
-    return send_from_directory(public_dir, filename)
 
 
 if __name__ == "__main__":

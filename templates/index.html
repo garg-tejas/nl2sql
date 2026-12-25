@@ -252,7 +252,6 @@ CREATE TABLE Artist (
 
             <div id="results-container">
               <div class="empty-state">
-                <div class="empty-icon"></div>
                 <p>Enter a schema and question to generate SQL</p>
               </div>
             </div>
@@ -274,10 +273,6 @@ CREATE TABLE Artist (
         </section>
       </div>
 
-      <!-- Footer -->
-      <footer>
-        <p></p>
-      </footer>
     </div>
 
     <script>
@@ -422,10 +417,7 @@ CREATE TABLE Artist (
           ? "Request Blocked"
           : "Something went wrong";
         document.getElementById("results-container").innerHTML = `
-                <div class="error-state ${
-                  isSecurityBlock ? "security-block" : ""
-                }">
-                    <div class="error-icon"></div>
+                <div class="error-state">
                     <h3>${title}</h3>
                     <p>${escapeHtml(msg)}</p>
                     ${

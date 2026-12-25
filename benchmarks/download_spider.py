@@ -1,7 +1,7 @@
 """
 Download Spider Dataset
 
-Downloads the Spider benchmark dataset directly from the official GitHub repository.
+Downloads Spider questions from GitHub and, with --databases, the release archive from Google Drive.
 """
 
 import argparse
@@ -54,7 +54,6 @@ def extract_databases(archive: Path, output_dir: Path) -> None:
 
 
 def download_file(url: str, output_path: Path) -> bool:
-    """Download a file from URL."""
     try:
         print(f"Downloading: {url}")
         urllib.request.urlretrieve(url, output_path)
@@ -67,13 +66,11 @@ def download_file(url: str, output_path: Path) -> bool:
 
 
 def main():
-    """Download Spider dataset files."""
     parser = argparse.ArgumentParser(description="Download the Spider dataset")
     parser.add_argument("--databases", action="store_true",
                         help="Also download the SQLite databases needed for execution accuracy (~200 MB)")
     args = parser.parse_args()
 
-    # Setup output directory
     script_dir = Path(__file__).parent
     output_dir = script_dir / "spider"
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -82,7 +79,6 @@ def main():
     print("Spider Dataset Download")
     print("=" * 50 + "\n")
     
-    # Download files
     dev_path = output_dir / "dev.json"
     tables_path = output_dir / "tables.json"
     

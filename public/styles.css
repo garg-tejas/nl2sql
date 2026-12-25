@@ -1,11 +1,8 @@
-/* SQL Forge - Light Theme with Textures */
-
 /* ================================
    Variables
 ================================ */
 :root {
     --bg: #f8f9fc;
-    --bg-pattern: #ffffff;
     --bg-card: #ffffff;
     --bg-input: #fafbfd;
 
@@ -25,7 +22,6 @@
 
     --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.04);
     --shadow-md: 0 4px 20px rgba(0, 0, 0, 0.08);
-    --shadow-lg: 0 8px 40px rgba(0, 0, 0, 0.1);
 
     --font: 'DM Sans', system-ui, sans-serif;
     --mono: 'JetBrains Mono', 'Consolas', monospace;
@@ -174,10 +170,6 @@ body {
 /* ================================
    Panels
 ================================ */
-.panels {
-    position: relative;
-}
-
 .panel {
     display: none;
     animation: fadeUp 0.35s ease;
@@ -413,7 +405,8 @@ body {
     background: var(--border-light);
 }
 
-.btn-copy {
+.btn-copy,
+.btn-retry {
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -435,19 +428,9 @@ body {
 }
 
 .btn-retry {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 14px 24px;
     background: var(--accent-pale);
-    border: 2px solid var(--accent);
-    border-radius: var(--radius-sm);
-    font-family: var(--font);
-    font-size: 0.95rem;
+    border-color: var(--accent);
     color: var(--accent);
-    font-weight: 600;
-    cursor: pointer;
-    transition: all 0.2s ease;
 }
 
 .btn-retry:hover {
@@ -590,12 +573,6 @@ body {
     padding: 60px 20px;
 }
 
-.empty-icon,
-.error-icon {
-    font-size: 3rem;
-    margin-bottom: 16px;
-}
-
 .empty-state p,
 .error-state p {
     color: var(--text-muted);
@@ -630,20 +607,6 @@ body {
 .error-state h3 {
     color: #c62828;
     margin-bottom: 8px;
-}
-
-/* ================================
-   Footer
-================================ */
-footer {
-    text-align: center;
-    margin-top: 32px;
-    font-size: 0.85rem;
-    color: var(--text-muted);
-}
-
-footer strong {
-    color: var(--text-secondary);
 }
 
 /* ================================

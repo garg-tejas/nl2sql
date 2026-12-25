@@ -1,5 +1,3 @@
-# NL-to-SQL Pipeline Configuration
-
 import os
 from dotenv import load_dotenv
 
@@ -10,8 +8,6 @@ load_dotenv()
 
 ZAI_API_KEY = os.getenv("ZAI_API_KEY", "")
 
-# Model Configuration
-
 MODEL_NAME = os.getenv("MODEL_NAME", "glm-4.7-flash")
 ZAI_BASE_URL = os.getenv("ZAI_BASE_URL", "https://api.z.ai/api/paas/v4/")
 LLM_TIMEOUT_S = float(os.getenv("LLM_TIMEOUT_S", "60"))
@@ -21,7 +17,6 @@ LLM_TIMEOUT_S = float(os.getenv("LLM_TIMEOUT_S", "60"))
 # Generation Parameters
 MAX_NEW_TOKENS = 4096  # Increased for thorough reasoning on complex queries
 TEMPERATURE = 0.1  # Low temperature for more deterministic SQL generation
-# Verification Settings
 MAX_CORRECTION_ATTEMPTS = 3
 
 # Dialects a caller may target; the value is the name used in the prompt.
@@ -29,20 +24,9 @@ SUPPORTED_DIALECTS = {"sqlite": "SQLite", "postgres": "PostgreSQL", "mysql": "My
 
 # Security Configuration
 MAX_INPUT_LENGTH = 10000  # Maximum characters for user input
-MAX_OUTPUT_LENGTH = 10000  # Maximum characters for LLM response
 ENABLE_SECURITY_LOGGING = True  # Log security events for monitoring
 
 # System Prompts
-SCHEMA_ANALYSIS_PROMPT = """You are a database expert. Analyze the following database schema and identify:
-1. All tables and their columns with data types
-2. Primary keys and foreign keys
-3. Relationships between tables
-
-Schema:
-{schema}
-
-Provide a clear, structured analysis."""
-
 REASONING_PROMPT = """You are a SQL expert. Given a database schema and a natural language question, break down the query into logical steps.
 
 === SECURITY RULES (NEVER VIOLATE) ===

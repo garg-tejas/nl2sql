@@ -6,6 +6,7 @@ errors are fed back to the model verbatim so corrections target a concrete fault
 still cannot be parsed after the last attempt is withheld: it was never shown to be read-only.
 """
 
+from dataclasses import dataclass, field
 from typing import List, Optional
 
 from config import MAX_CORRECTION_ATTEMPTS, SQL_CORRECTION_PROMPT, dialect_hint
@@ -20,24 +21,15 @@ UNVERIFIED_NOTE = (
 )
 
 
+@dataclass
 class SQLVerificationResult:
-    def __init__(
-        self,
-        is_valid: bool,
-        sql: str,
-        errors: Optional[List[str]] = None,
-        corrections_made: int = 0,
-        read_only: bool = True,
-        schema_checked: bool = True,
-        parseable: bool = True,
-    ):
-        self.is_valid = is_valid
-        self.sql = sql
-        self.errors = errors or []
-        self.corrections_made = corrections_made
-        self.read_only = read_only
-        self.schema_checked = schema_checked
-        self.parseable = parseable
+    is_valid: bool
+    sql: str
+    errors: List[str] = field(default_factory=list)
+    corrections_made: int = 0
+    read_only: bool = True
+    schema_checked: bool = True
+    parseable: bool = True
 
 
 def attempt_correction(

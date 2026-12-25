@@ -104,7 +104,7 @@ Useful flags: `--full` runs all 1,034 dev questions, `--workers N` asks several 
 
 ## Quality gates
 
-CI runs `ruff` and the test suite. The 210 tests run offline with a scripted stand-in for the model, and cover the read-only guard (allowed and rejected statements, CTE-hidden DML, stacked statements, dialect-confusion and side-effect-function bypasses), schema validation (unknown and ambiguous columns, CTEs, MySQL, PostgreSQL and SQL Server DDL, dialect fallbacks, authorizer behaviour), the correction loop and its budget, request validation and error mapping in the Flask app, the injection filter, the text normaliser, the execution evaluator and the benchmark runner.
+CI runs `ruff` and the test suite. The 205 tests run offline with a scripted stand-in for the model, and cover the read-only guard (allowed and rejected statements, CTE-hidden DML, stacked statements, dialect-confusion and side-effect-function bypasses), schema validation (unknown and ambiguous columns, CTEs, MySQL, PostgreSQL and SQL Server DDL, dialect fallbacks, authorizer behaviour), the correction loop and its budget, request validation and error mapping in the Flask app, the injection filter, the text normaliser, the execution evaluator and the benchmark runner.
 
 ```bash
 uv sync

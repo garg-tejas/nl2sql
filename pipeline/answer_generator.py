@@ -1,25 +1,11 @@
-"""
-Answer Generator Module
-
-Generates human-readable explanations of the SQL query and what it does.
-"""
+"""Explain the SQL in plain English."""
 
 from config import ANSWER_GENERATION_PROMPT
 from utils.openai_client import get_client
 
 
 def generate_answer(question: str, sql: str, reasoning: str) -> str:
-    """
-    Generate a human-readable explanation of what the SQL query does.
-    
-    Args:
-        question: Original natural language question
-        sql: Generated SQL query
-        reasoning: Chain-of-thought reasoning steps
-        
-    Returns:
-        Human-readable explanation of the query
-    """
+    """Explain what the SQL query does."""
     client = get_client()
     
     prompt = ANSWER_GENERATION_PROMPT.format(
@@ -34,19 +20,9 @@ def generate_answer(question: str, sql: str, reasoning: str) -> str:
 
 
 def clean_answer(answer: str) -> str:
-    """
-    Clean up the answer text.
-    
-    Args:
-        answer: Raw answer from LLM
-        
-    Returns:
-        Cleaned answer text
-    """
-    # Remove any markdown formatting
+    """Strip a leading label."""
     answer = answer.strip()
     
-    # Remove common prefixes the LLM might add
     prefixes_to_remove = [
         "Here's the explanation:",
         "Here is the explanation:",

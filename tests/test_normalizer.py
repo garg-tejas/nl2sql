@@ -62,7 +62,3 @@ class NormalizerTests(unittest.TestCase):
         report = BenchmarkReport(text_match_protocol=dict(TEXT_MATCH_PROTOCOL))
         self.assertEqual(report.to_dict()["text_match_protocol"]["version"], 2)
         self.assertIsNone(BenchmarkReport().to_dict()["text_match_protocol"])
-
-
-if __name__ == "__main__":
-    unittest.main()

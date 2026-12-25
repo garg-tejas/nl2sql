@@ -2,13 +2,6 @@
 """
 Quick Benchmark Runner
 
-A simplified script to run benchmarks with sensible defaults.
-Usage:
-    python run_benchmark.py                    # Run 100 samples
-    python run_benchmark.py --samples 50       # Run 50 samples
-    python run_benchmark.py --llm-judge        # Use LLM-as-judge
-    python run_benchmark.py --execution        # Use execution accuracy
-    python run_benchmark.py --full             # Run full dev set
 """
 
 import argparse
@@ -16,7 +9,6 @@ import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
-# Add project root to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 
@@ -65,7 +57,6 @@ Examples:
 def main():
     args = build_parser().parse_args()
     
-    # Check Spider dataset
     spider_dir = Path(__file__).parent / "spider"
     dev_json = spider_dir / "dev.json"
     tables_json = spider_dir / "tables.json"
@@ -80,7 +71,6 @@ def main():
         print("\nOr download manually from: https://yale-lily.github.io/spider")
         return 1
     
-    # Check databases for execution eval
     if args.execution:
         databases_dir = args.databases_dir or (spider_dir / "database")
         if not Path(databases_dir).exists():
@@ -99,29 +89,16 @@ def main():
         print("\nSetup looks good. Remove --dry-run to run benchmark.")
         return 0
     
-    # Import benchmark
-    try:
-        from benchmarks.spider_benchmark import SpiderBenchmark, create_pipeline_wrapper
-    except ImportError as e:
-        print(f"[ERROR] Import error: {e}")
-        print("Make sure you're running from the project root.")
-        return 1
+    from benchmarks.spider_benchmark import SpiderBenchmark, create_pipeline_wrapper
     
-    # Check Z.AI API key
     from config import MODEL_NAME, TEMPERATURE, ZAI_API_KEY, ZAI_BASE_URL
     if not ZAI_API_KEY:
         print("[ERROR] Z.AI API key not set!")
         print("Add your API key to .env file: ZAI_API_KEY=your-key...")
         return 1
     
-    # Create pipeline
-    try:
-        pipeline = create_pipeline_wrapper(use_reasoning=not args.no_reasoning)
-    except Exception as e:
-        print(f"[ERROR] Error creating pipeline: {e}")
-        return 1
+    pipeline = create_pipeline_wrapper(use_reasoning=not args.no_reasoning)
     
-    # Determine sample count
     n_samples = None if args.full else args.samples
     if args.full:
         import json
@@ -134,7 +111,6 @@ def main():
             print("Aborted.")
             return 0
     
-    # Print header
     print(f"\n{'='*60}")
     print("NL2SQL BENCHMARK - Spider Dataset")
     print(f"{'='*60}")
@@ -144,13 +120,11 @@ def main():
     print(f"Execution Eval: {'Enabled' if args.execution else 'Disabled'}")
     print(f"{'='*60}")
     
-    # Create and configure benchmark
     benchmark = SpiderBenchmark(str(spider_dir), pipeline)
     
     if args.execution:
         benchmark.enable_execution_eval(str(databases_dir))
     
-    # Run benchmark
     benchmark.run(
         n_samples=n_samples,
         seed=args.seed,

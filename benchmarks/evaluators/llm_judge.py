@@ -19,12 +19,9 @@ from typing import Optional
 
 @dataclass
 class JudgeResult:
-    """Result of LLM judge evaluation."""
     is_equivalent: Optional[bool]  # None when the judge call failed or its reply was unusable
-    confidence: str  # "high", "medium", "low"
     score: int  # 0-5 scale
     reasoning: str
-    components_analysis: dict
 
 
 # Reference-based SQL equivalence prompt with clear rubric
@@ -130,20 +127,14 @@ Respond ONLY with the JSON object, no other text."""
 
 def create_judge_client():
     """Create the OpenAI client for judging."""
-    import sys
-    from pathlib import Path
-    sys.path.insert(0, str(Path(__file__).parent.parent))
-    
     from utils.openai_client import OpenAIClient
     return OpenAIClient()
 
 
 def parse_judge_response(response: str) -> dict:
     """Parse JSON from judge response, handling markdown code blocks."""
-    # Remove markdown code blocks if present
     response = response.strip()
     if response.startswith("```"):
-        # Extract content between code blocks
         match = re.search(r'```(?:json)?\s*(.*?)```', response, re.DOTALL)
         if match:
             response = match.group(1).strip()
@@ -168,22 +159,10 @@ def judge_sql_equivalence(
     predicted_sql: str,
     client=None
 ) -> JudgeResult:
-    """
-    Use LLM to judge if two SQL queries are semantically equivalent.
-    
-    Args:
-        question: The natural language question
-        gold_sql: The reference/gold SQL query
-        predicted_sql: The generated SQL query to evaluate
-        client: Optional OpenAI client (creates one if not provided)
-        
-    Returns:
-        JudgeResult with equivalence determination and reasoning
-    """
+    """Use LLM to judge if two SQL queries are semantically equivalent."""
     if client is None:
         client = create_judge_client()
     
-    # Format the prompt
     prompt = SQL_JUDGE_PROMPT.format(
         question=question,
         gold_sql=gold_sql,
@@ -191,10 +170,7 @@ def judge_sql_equivalence(
     )
     
     try:
-        # Call LLM
         response = client.generate_text(prompt, max_tokens=1500, temperature=0.0)
-        
-        # Parse response
         result = parse_judge_response(response)
         # Models sometimes quote the values: "false" must not count as a match.
         verdict = {"true": True, "false": False}[str(result["is_equivalent"]).lower()]
@@ -204,17 +180,13 @@ def judge_sql_equivalence(
 
         return JudgeResult(
             is_equivalent=verdict,
-            confidence=result.get("confidence", "low"),
             score=score,
             reasoning=result.get("summary", ""),
-            components_analysis=result.get("analysis", {})
         )
 
     except Exception as e:
         return JudgeResult(
             is_equivalent=None,
-            confidence="low",
             score=0,
             reasoning=f"Judge error: {type(e).__name__}: {e}",
-            components_analysis={}
         )

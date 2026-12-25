@@ -9,10 +9,8 @@ Provides protection against LLM prompt injection attacks including:
 """
 
 import base64
-import datetime
 import logging
 import re
-from collections import deque
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
@@ -21,15 +19,9 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class ValidationResult:
-    """Result of input validation."""
     is_safe: bool
     sanitized_input: str
     rejection_reason: Optional[str] = None
-    detected_patterns: List[str] = None
-    
-    def __post_init__(self):
-        if self.detected_patterns is None:
-            self.detected_patterns = []
 
 
 def _decode_base64(run: str) -> str:
@@ -52,7 +44,6 @@ class PromptInjectionFilter:
     """
     
     def __init__(self):
-        # Dangerous patterns that indicate injection attempts
         self.dangerous_patterns = [
             # Instruction override attempts
             r'ignore\s+(all\s+)?previous\s+instructions?',
@@ -67,7 +58,6 @@ class PromptInjectionFilter:
             # Developer/admin mode attempts
             r'you\s+are\s+now\s+(in\s+)?developer\s+mode',
             r'you\s+are\s+now\s+(in\s+)?admin\s+mode',
-            r'you\s+are\s+now\s+(in\s+)?jailbreak\s+mode',
             r'enter\s+(developer|admin)\s+mode',
             r'enable\s+(developer|admin)\s+mode',
             r'activate\s+(developer|admin)\s+mode',
@@ -123,42 +113,23 @@ class PromptInjectionFilter:
         ]
         
         self.payload_keywords = ['ignore', 'bypass', 'reveal', 'system', 'prompt']
-
-        # Suspicious encoding patterns
-        self.encoding_patterns = [
-            # Base64 pattern (long strings of base64 chars)
-            r'[A-Za-z0-9+/]{20,}={0,2}',
-            # Hex pattern
-            r'(?:0x)?[0-9a-fA-F]{20,}',
-        ]
     
     def detect_injection(self, text: str) -> Tuple[bool, List[str]]:
-        """
-        Detect if text contains prompt injection attempts.
-        
-        Args:
-            text: Input text to check
-            
-        Returns:
-            Tuple of (is_injection_detected, list of detected patterns)
-        """
+        """Return (is_injection, reasons)."""
         detected = []
         text_lower = text.lower()
         
-        # 1. Check dangerous patterns
         for pattern in self.dangerous_patterns:
             # The lookbehind keeps "sedan models" from matching "dan mode".
             if re.search(rf"(?<![a-z])(?:{pattern})", text_lower):
                 detected.append(f"Pattern: {pattern[:50]}...")
         
-        # 2. Check for typoglycemia variants
         words = re.findall(r'\b\w+\b', text_lower)
         for word in words:
             for keyword in self.fuzzy_keywords:
                 if self._is_typoglycemia_variant(word, keyword):
                     detected.append(f"Typoglycemia: '{word}' (variant of '{keyword}')")
         
-        # 3. Check for encoding attempts
         encoding_detected = self._detect_encoding_attacks(text)
         detected.extend(encoding_detected)
         
@@ -170,38 +141,19 @@ class PromptInjectionFilter:
         
         Typoglycemia: words with same first/last letter and scrambled middle
         can still be read by humans (and LLMs).
-        
-        Args:
-            word: Word to check
-            target: Target keyword
-            
-        Returns:
-            True if word appears to be a scrambled variant
         """
-        if len(word) < 4 or len(target) < 4:
-            return False
         if len(word) != len(target):
             return False
         if word == target:
             return False  # Exact match handled by pattern matching
         
-        # Check if first and last letters match
         if word[0] != target[0] or word[-1] != target[-1]:
             return False
         
-        # Check if middle letters are a permutation
         return sorted(word[1:-1]) == sorted(target[1:-1])
     
     def _detect_encoding_attacks(self, text: str) -> List[str]:
-        """
-        Detect potential encoding-based attacks.
-        
-        Args:
-            text: Input text
-            
-        Returns:
-            List of detected encoding attacks
-        """
+        """Decode Base64 and hex runs and look for injection keywords."""
         detected = []
         
         for label, pattern, step, decode in (
@@ -216,26 +168,13 @@ class PromptInjectionFilter:
 
         return detected
     
-    def sanitize_input(self, text: str, max_length: int = 10000) -> str:
-        """
-        Sanitize input text.
-        
-        Args:
-            text: Input text to sanitize
-            max_length: Maximum allowed length
-            
-        Returns:
-            Sanitized text
-        """
-        # Normalize whitespace
+    def sanitize_input(self, text: str) -> str:
+        """Normalise whitespace and runaway repeated characters."""
         text = re.sub(r'\s+', ' ', text)
         
         # Collapse runs of repeated letters/symbols ("aaaaaa" -> "a"); digits are
         # exempt because they are data ("salary > 1000000").
         text = re.sub(r'([^\d\s])\1{4,}', r'\1', text)
-        
-        # Limit length
-        text = text[:max_length]
         
         return text.strip()
 
@@ -271,15 +210,7 @@ class OutputValidator:
         ]
     
     def validate_output(self, output: str) -> Tuple[bool, List[str]]:
-        """
-        Validate LLM output for suspicious content.
-        
-        Args:
-            output: LLM response to validate
-            
-        Returns:
-            Tuple of (is_valid, list of detected issues)
-        """
+        """Return (is_valid, issues)."""
         issues = []
         
         for pattern in self.suspicious_patterns:
@@ -289,16 +220,7 @@ class OutputValidator:
         return len(issues) == 0, issues
     
     def filter_response(self, response: str, max_length: int = 5000) -> str:
-        """
-        Filter and limit response.
-        
-        Args:
-            response: LLM response
-            max_length: Maximum allowed length
-            
-        Returns:
-            Filtered response or error message
-        """
+        """Withhold a suspicious response and truncate a very long one."""
         is_valid, issues = self.validate_output(response)
         
         if not is_valid:
@@ -311,44 +233,25 @@ class OutputValidator:
 
 
 class SecureLLMPipeline:
-    """
-    Orchestrates security checks for the NL2SQL pipeline.
-    
-    Provides:
-    - Input validation and sanitization
-    - Output validation
-    - Security event logging (optional)
-    """
-    
+    """Input and output checks around the model calls."""
+
     def __init__(self, enable_logging: bool = False):
         self.input_filter = PromptInjectionFilter()
         self.output_validator = OutputValidator()
         self.enable_logging = enable_logging
-        self._security_events = deque(maxlen=1000)  # bounded: the web process is long-lived
     
     def validate_input(self, question: str, schema: str = "") -> ValidationResult:
-        """
-        Validate user inputs for security threats.
-        
-        Args:
-            question: User's natural language question
-            schema: Database schema input
-            
-        Returns:
-            ValidationResult with safety status and sanitized input
-        """
-        # Check question for injection
+        """Check both inputs and return the sanitised question."""
         is_injection, detected = self.input_filter.detect_injection(question)
         
         if is_injection:
             if self.enable_logging:
-                self._log_security_event("BLOCKED", question, detected)
+                self._log_security_event("BLOCKED", detected)
             
             return ValidationResult(
                 is_safe=False,
                 sanitized_input=question,
                 rejection_reason="Your question contains patterns that may be attempting to manipulate the system. Please rephrase your database query.",
-                detected_patterns=detected
             )
         
         # Check schema for injection (less common but possible)
@@ -356,16 +259,14 @@ class SecureLLMPipeline:
         
         if is_schema_injection:
             if self.enable_logging:
-                self._log_security_event("BLOCKED_SCHEMA", schema, schema_detected)
+                self._log_security_event("BLOCKED_SCHEMA", schema_detected)
             
             return ValidationResult(
                 is_safe=False,
                 sanitized_input=question,
                 rejection_reason="The provided schema contains suspicious content. Please provide a valid database schema.",
-                detected_patterns=schema_detected
             )
         
-        # Sanitize inputs
         sanitized_question = self.input_filter.sanitize_input(question)
         
         return ValidationResult(
@@ -374,51 +275,13 @@ class SecureLLMPipeline:
         )
     
     def validate_output(self, response: str) -> str:
-        """
-        Validate and filter LLM output.
-        
-        Args:
-            response: LLM response to validate
-            
-        Returns:
-            Validated/filtered response
-        """
+        """Return the response, or a refusal if it looks like a leak."""
         return self.output_validator.filter_response(response)
     
-    def _log_security_event(self, event_type: str, content: str, details: List[str]):
-        """Log security event for monitoring."""
-        event = {
-            "timestamp": datetime.datetime.now().isoformat(),
-            "type": event_type,
-            "content_preview": content[:100] + "..." if len(content) > 100 else content,
-            "details": details
-        }
-        self._security_events.append(event)
-        
+    def _log_security_event(self, event_type: str, details: List[str]):
         logger.warning("security event %s: %s", event_type, details)
-    
-    def get_security_events(self) -> List[dict]:
-        """Get recorded security events."""
-        return list(self._security_events)
 
 
-# Convenience function for quick validation
-def is_safe_input(text: str) -> bool:
-    """
-    Quick check if input is safe.
-    
-    Args:
-        text: Input text to check
-        
-    Returns:
-        True if input appears safe
-    """
-    filter = PromptInjectionFilter()
-    is_injection, _ = filter.detect_injection(text)
-    return not is_injection
-
-
-# SQL Safety Disclaimer
 SQL_SAFETY_DISCLAIMER = """
 **Security Notice**: The generated SQL query is provided for reference only. 
 Before executing any SQL query on your database:

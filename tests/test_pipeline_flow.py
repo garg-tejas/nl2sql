@@ -21,18 +21,21 @@ CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, total REAL,
 class FakeLLM:
     """Routes each prompt to a scripted reply; records every call."""
 
-    def __init__(self, sql, corrections=()):
+    def __init__(self, sql, corrections=(), plan="1. Use customers."):
         self.sql = sql
         self.corrections = list(corrections)
         self.calls = []
+        self.prompts = []
+        self.plan = plan
 
     def generate_text(self, prompt, **_):
+        self.prompts.append(prompt)
         if "has an error" in prompt:
             self.calls.append("correct")
             return self.corrections.pop(0)
         if "break down the query" in prompt:
             self.calls.append("reason")
-            return "1. Use customers."
+            return self.plan
         if "Generate a SQL query" in prompt:
             self.calls.append("sql")
             return self.sql
@@ -67,16 +70,9 @@ def test_unknown_column_is_corrected_using_the_real_error(llm):
 
 
 def test_correction_prompt_lists_what_the_schema_offers(llm):
-    prompts = []
-
-    class Recorder(FakeLLM):
-        def generate_text(self, prompt, **kwargs):
-            prompts.append(prompt)
-            return super().generate_text(prompt, **kwargs)
-
-    llm(Recorder("SELECT total FROM customers", corrections=["SELECT total FROM orders"]))
+    fake = llm(FakeLLM("SELECT total FROM customers", corrections=["SELECT total FROM orders"]))
     assert NL2SQLPipeline().generate("Order totals?", SCHEMA).is_valid
-    correction = next(p for p in prompts if "has an error" in p)
+    correction = next(p for p in fake.prompts if "has an error" in p)
     assert "Column total belongs to: orders." in correction
 
 
@@ -141,33 +137,19 @@ def test_sql_that_never_parses_is_withheld_but_not_called_an_attack(llm):
     assert "parsed" in result.error
 
 
-def test_plan_mentioning_a_password_column_still_reaches_generation(llm, monkeypatch):
+def test_plan_mentioning_a_password_column_still_reaches_generation(llm):
     plan = "1. Use users. 2. Filter where password = hunter2."
-    prompts = []
-
-    class Recorder(FakeLLM):
-        def generate_text(self, prompt, **kwargs):
-            prompts.append(prompt)
-            return plan if "break down the query" in prompt else super().generate_text(prompt, **kwargs)
-
-    llm(Recorder("SELECT id FROM users"))
+    fake = llm(FakeLLM("SELECT id FROM users", plan=plan))
     result = NL2SQLPipeline().generate("Users without a password", "CREATE TABLE users (id INTEGER, password TEXT);")
     assert result.success
-    assert plan in next(p for p in prompts if "Generate a SQL query" in p)
+    assert plan in next(p for p in fake.prompts if "Generate a SQL query" in p)
     assert plan not in result.reasoning  # still filtered for display
 
 
 def test_dialect_reaches_the_prompts_and_is_validated(llm):
-    prompts = []
-
-    class Recorder(FakeLLM):
-        def generate_text(self, prompt, **kwargs):
-            prompts.append(prompt)
-            return super().generate_text(prompt, **kwargs)
-
-    llm(Recorder("SELECT nme FROM customers", corrections=["SELECT name FROM customers"]))
+    fake = llm(FakeLLM("SELECT nme FROM customers", corrections=["SELECT name FROM customers"]))
     assert NL2SQLPipeline().generate("Names?", SCHEMA, dialect="postgres").success
-    assert sum("Target SQL dialect: PostgreSQL" in p for p in prompts) == 2  # generation and correction
+    assert sum("Target SQL dialect: PostgreSQL" in p for p in fake.prompts) == 2  # generation and correction
     refused = NL2SQLPipeline().generate("Names?", SCHEMA, dialect="cobol")
     assert not refused.success and "Unsupported dialect" in refused.error
 

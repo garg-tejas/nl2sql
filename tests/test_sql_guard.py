@@ -4,12 +4,7 @@ from pipeline.schema_processor import format_schema_for_prompt, parse_schema
 from pipeline.schema_check import build_schema_db, repair_hint, resolution_errors
 from pipeline.sql_guard import NotReadOnlyError, UnparseableSQLError, check_read_only
 from pipeline.sql_generator import extract_sql_from_response, format_sql
-
-SCHEMA = """
-CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT, country TEXT);
-CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, total REAL,
-    FOREIGN KEY (customer_id) REFERENCES customers(id));
-"""
+from tests.test_pipeline_flow import SCHEMA
 
 
 @pytest.mark.parametrize(

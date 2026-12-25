@@ -12,6 +12,7 @@ import sqlite3
 import time
 from typing import Any, List, Optional, Tuple
 
+from benchmarks.core.normalizer import _tokens
 
 EXECUTION_PROTOCOL = {
     "version": "sqlite-result-agreement-v2",
@@ -24,55 +25,19 @@ EXECUTION_PROTOCOL = {
 
 
 def has_top_level_order_by(sql: str) -> bool:
-    """Find ORDER BY outside parentheses, comments, and SQLite quoted tokens.
-
-    This lexical check selects a comparison policy, not SQL semantic equivalence.
-    SQLite itself validates the query before this policy is used.
-    """
+    """Find ORDER BY outside parentheses, comments, and SQLite quoted tokens."""
+    try:
+        tokens = _tokens(sql)
+    except ValueError:  # SQLite accepts an unterminated trailing comment
+        return False
     depth = 0
-    tokens = []
-    index = 0
-    while index < len(sql):
-        char = sql[index]
-        if sql.startswith("--", index):
-            end = sql.find("\n", index + 2)
-            index = len(sql) if end == -1 else end + 1
-            continue
-        if sql.startswith("/*", index):
-            end = sql.find("*/", index + 2)
-            index = len(sql) if end == -1 else end + 2
-            continue
-        if char in "'\"`[":
-            closer = "]" if char == "[" else char
-            if depth == 0:
-                tokens.append("<quoted>")
-            index += 1
-            while index < len(sql):
-                if sql[index] == closer:
-                    if closer != "]" and index + 1 < len(sql) and sql[index + 1] == closer:
-                        index += 2
-                        continue
-                    index += 1
-                    break
-                index += 1
-            continue
-        if char == "(":
-            if depth == 0:
-                tokens.append("<parenthesis>")
-            depth += 1
-        elif char == ")":
-            depth -= 1
-        elif depth == 0 and (char.isalpha() or char == "_"):
-            end = index + 1
-            while end < len(sql) and (sql[end].isalnum() or sql[end] in "_$"):
-                end += 1
-            tokens.append(sql[index:end].upper())
-            index = end
-            continue
-        elif depth == 0 and not char.isspace():
-            tokens.append(char)
-        index += 1
-    return any(first == "ORDER" and second == "BY" for first, second in zip(tokens, tokens[1:]))
+    previous = ""
+    for token in tokens:
+        depth += (token == "(") - (token == ")")
+        if depth == 0 and previous == "order" and token == "by":
+            return True
+        previous = token
+    return False
 
 
 def spider_style_match(gold: List, predicted: List, ordered: bool) -> bool:
@@ -113,14 +78,9 @@ def spider_style_match(gold: List, predicted: List, ordered: bool) -> bool:
 def _typed_value(value: Any) -> tuple:
     if value is None:
         return ("null",)
-    if isinstance(value, bool):
-        return ("bool", value)
     if isinstance(value, int):
         return ("integer", value)
     if isinstance(value, float):
-        # SQLite does not preserve NaN, but callers of results_match may supply it.
-        if math.isnan(value):
-            raise ValueError("NaN is not a comparable SQLite result value")
         return ("real", value.hex())
     if isinstance(value, str):
         return ("text", value)
@@ -230,17 +190,8 @@ class ExecutionEvaluator:
         success, rows, error, _ = self._execute_sql(sql, db_id, timeout)
         return success, rows, error
 
-    def normalize_results(self, results: List, ordered: bool = False) -> str:
-        """Typed serialization for compatibility, never lowercasing or trimming values."""
-        if results is None:
-            return "<unavailable>"
-        rows = [tuple(_typed_value(value) for value in row) for row in results]
-        return repr(rows if ordered else sorted(rows))
-
     def results_match(self, results1: List, results2: List, ordered: bool = False) -> bool:
         """Strict typed rows; unordered comparison retains duplicate multiplicities."""
-        if results1 is None or results2 is None:
-            return False
         try:
             first = [tuple(_typed_value(value) for value in row) for row in results1]
             second = [tuple(_typed_value(value) for value in row) for row in results2]
@@ -276,18 +227,3 @@ class ExecutionEvaluator:
             return True, True, f"Results match ({policy}, strict types; one database instance)", spider_style
         return True, False, f"Results differ ({policy}; gold: {len(gold_rows)} rows, predicted: {len(pred_rows)} rows)", spider_style
 
-
-def evaluate_execution(gold_sql: str, predicted_sql: str, db_id: str, databases_dir: str) -> Tuple[Optional[bool], str]:
-    """Return (None, reason) for unavailable gold, otherwise (match, reason)."""
-    could_execute, match, message = ExecutionEvaluator(databases_dir).evaluate(gold_sql, predicted_sql, db_id)
-    return (match if could_execute else None), message
-
-
-def evaluate_execution_both(
-    gold_sql: str, predicted_sql: str, db_id: str, databases_dir: str
-) -> Tuple[Optional[bool], Optional[bool], str]:
-    """Return (strict match, Spider-style match, reason); both are None when the gold cannot run."""
-    could_execute, match, message, spider_style = ExecutionEvaluator(databases_dir).evaluate_both(
-        gold_sql, predicted_sql, db_id
-    )
-    return (match, spider_style, message) if could_execute else (None, None, message)

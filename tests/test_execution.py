@@ -5,13 +5,11 @@ import hashlib
 import json
 from pathlib import Path
 import sqlite3
-import sys
 import tempfile
 import time
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from benchmarks.evaluators.execution import ExecutionEvaluator, evaluate_execution, has_top_level_order_by
+from benchmarks.evaluators.execution import ExecutionEvaluator, has_top_level_order_by
 from benchmarks.core.results import BenchmarkReport, BenchmarkResult
 from benchmarks.spider_benchmark import SpiderBenchmark
 
@@ -104,13 +102,11 @@ class ExecutionTests(unittest.TestCase):
         for first, second in [(None, "null"), (1, "1"), (1, 1.0), (b"x", "x"), ("Alice", "alice"), (" x ", "x")]:
             with self.subTest(first=first, second=second):
                 self.assertFalse(self.evaluator.results_match([(first,)], [(second,)]))
-                self.assertNotEqual(self.evaluator.normalize_results([(first,)]), self.evaluator.normalize_results([(second,)]))
 
     def test_unordered_rows_preserve_duplicates_and_columns(self):
         self.assertTrue(self.evaluator.results_match([(1,), (2,), (1,)], [(2,), (1,), (1,)]))
         self.assertFalse(self.evaluator.results_match([(1,), (1,)], [(1,)]))
         self.assertFalse(self.evaluator.results_match([(1, "a")], [("a", 1)]))
-        self.assertFalse(self.evaluator.results_match(None, []))
 
     def test_gold_order_by_requires_exact_row_sequence(self):
         gold = "SELECT id FROM items ORDER BY id ASC"
@@ -128,7 +124,6 @@ class ExecutionTests(unittest.TestCase):
     def test_failure_interface_preserves_denominator_semantics(self):
         self.assertEqual(self.evaluator.evaluate("SELECT missing FROM items", "SELECT 1", "fixture")[:2], (False, None))
         self.assertEqual(self.evaluator.evaluate("SELECT 1", "SELECT missing FROM items", "fixture")[:2], (True, False))
-        self.assertEqual(evaluate_execution("SELECT 1", "SELECT 1", "fixture", str(self.root))[0], True)
 
     def test_invalid_deadline_rejected(self):
         for timeout in [0, -1, float("nan"), float("inf")]:
@@ -158,7 +153,3 @@ class ExecutionTests(unittest.TestCase):
         saved = json.loads(files[0].read_text())
         self.assertIn("execution_protocol", saved["summary"])
         self.assertIn("Predicted query failed", saved["details"][0]["execution_message"])
-
-
-if __name__ == "__main__":
-    unittest.main()

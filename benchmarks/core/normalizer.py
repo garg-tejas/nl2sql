@@ -76,8 +76,6 @@ class SQLNormalizer:
 
     @staticmethod
     def normalize(sql: str) -> str:
-        if not isinstance(sql, str):
-            raise ValueError("SQL must be text")
         return " ".join(_tokens(sql))
 
     @staticmethod

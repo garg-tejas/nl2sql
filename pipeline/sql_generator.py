@@ -1,8 +1,4 @@
-"""
-SQL Generator Module
-
-Generates SQL queries from natural language questions using LLM.
-"""
+"""Generate SQL and extract it."""
 
 import re
 
@@ -13,18 +9,7 @@ from utils.openai_client import get_client
 
 
 def generate_sql(question: str, formatted_schema: str, reasoning: str, dialect: str | None = None) -> str:
-    """
-    Generate a SQL query based on the question, schema, and reasoning.
-    
-    Args:
-        question: Natural language question
-        formatted_schema: Formatted database schema
-        reasoning: Chain-of-thought reasoning steps
-        dialect: Target SQL dialect, if the caller chose one
-        
-    Returns:
-        Generated SQL query
-    """
+    """Ask the model for SQL."""
     client = get_client()
     
     prompt = SQL_GENERATION_PROMPT.format(
@@ -36,7 +21,6 @@ def generate_sql(question: str, formatted_schema: str, reasoning: str, dialect: 
     
     response = client.generate_text(prompt)
     
-    # Extract SQL from response
     sql = extract_sql_from_response(response)
     
     return sql

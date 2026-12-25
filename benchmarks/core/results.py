@@ -1,9 +1,3 @@
-"""
-Benchmark Data Classes
-
-Defines result and report structures for benchmarking.
-"""
-
 import math
 from dataclasses import dataclass, field
 from typing import List, Dict, Optional
@@ -22,7 +16,6 @@ def wilson_interval(successes: int, total: int, z: float = 1.96) -> tuple:
 
 @dataclass
 class BenchmarkResult:
-    """Result of a single benchmark example."""
     question: str
     db_id: str
     gold_sql: str
@@ -42,7 +35,6 @@ class BenchmarkResult:
 
 @dataclass
 class BenchmarkReport:
-    """Aggregated benchmark results."""
     total_samples: int = 0
     exact_match_count: int = 0
     execution_match_count: int = 0
@@ -63,10 +55,7 @@ class BenchmarkReport:
     
     @property
     def execution_accuracy(self) -> float:
-        executed = sum(1 for r in self.results if r.execution_match is not None)
-        if executed == 0:
-            return 0.0
-        return self.execution_match_count / executed
+        return self.execution_match_count / self.execution_evaluated if self.execution_evaluated else 0.0
     
     @property
     def execution_evaluated(self) -> int:

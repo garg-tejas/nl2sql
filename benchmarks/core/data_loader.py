@@ -1,9 +1,3 @@
-"""
-Spider Data Loader
-
-Loads and manages Spider benchmark dataset.
-"""
-
 import json
 import re
 from pathlib import Path
@@ -30,8 +24,6 @@ def quote_identifier(name: str) -> str:
 
 
 class SpiderDataLoader:
-    """Loads and manages Spider benchmark data."""
-    
     def __init__(self, spider_dir: str):
         self.spider_dir = Path(spider_dir)
         self.dev_data = []
@@ -39,7 +31,6 @@ class SpiderDataLoader:
         self.db_schemas = {}
         
     def load(self) -> bool:
-        """Load Spider dev set and table definitions."""
         dev_path = self.spider_dir / "dev.json"
         tables_path = self.spider_dir / "tables.json"
         
@@ -52,16 +43,13 @@ class SpiderDataLoader:
             print(f"Error: Spider tables.json not found at {tables_path}")
             return False
         
-        # Load dev set
         with open(dev_path, 'r', encoding='utf-8') as f:
             self.dev_data = json.load(f)
         
-        # Load table definitions
         with open(tables_path, 'r', encoding='utf-8') as f:
             tables_list = json.load(f)
             self.tables = {t['db_id']: t for t in tables_list}
         
-        # Build schema strings for each database
         for db_id, table_info in self.tables.items():
             self.db_schemas[db_id] = self._build_schema_string(table_info)
         
@@ -78,14 +66,11 @@ class SpiderDataLoader:
         column_types = table_info['column_types']
         primary_keys = table_info.get('primary_keys', [])
         
-        # Group columns by table
         columns_by_table = {}
         for idx, (table_idx, col_name) in enumerate(column_names):
             if table_idx == -1:  # Special * column
                 continue
-            if table_idx not in columns_by_table:
-                columns_by_table[table_idx] = []
-            columns_by_table[table_idx].append({
+            columns_by_table.setdefault(table_idx, []).append({
                 'name': col_name,
                 'type': column_types[idx] if idx < len(column_types) else 'TEXT',
                 'idx': idx
@@ -93,7 +78,6 @@ class SpiderDataLoader:
         
         foreign_keys = table_info.get('foreign_keys', [])
 
-        # Build CREATE TABLE for each table
         for table_idx, table_name in enumerate(table_names):
             cols = columns_by_table.get(table_idx, [])
             if not cols or table_name.lower().startswith("sqlite_"):  # SQLite's own bookkeeping tables
@@ -125,7 +109,6 @@ class SpiderDataLoader:
         return "\n\n".join(schema_parts)
 
     def get_samples(self, n: int = 100, shuffle: bool = True, seed: int = 42) -> List[Dict]:
-        """Get n samples from the dev set."""
         if shuffle:
             random.seed(seed)
             samples = random.sample(self.dev_data, min(n, len(self.dev_data)))
@@ -135,9 +118,4 @@ class SpiderDataLoader:
         return samples
     
     def get_schema(self, db_id: str) -> str:
-        """Get schema string for a database."""
         return self.db_schemas.get(db_id, "")
-    
-    def get_table_info(self, db_id: str) -> Dict:
-        """Get raw table info for a database."""
-        return self.tables.get(db_id, {})

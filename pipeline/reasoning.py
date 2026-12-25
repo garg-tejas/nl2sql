@@ -1,31 +1,11 @@
-"""
-Chain-of-Thought Reasoning Module
-
-Breaks down natural language questions into logical steps for SQL generation.
-"""
+"""Chain-of-thought planning."""
 
 from config import REASONING_PROMPT
 from utils.openai_client import get_client
 
 
 def plan_query(question: str, formatted_schema: str) -> str:
-    """
-    Generate step-by-step reasoning for how to construct the SQL query.
-    
-    Uses chain-of-thought prompting to break down:
-    1. Required tables
-    2. Columns to select
-    3. Joins needed
-    4. Filters/conditions
-    5. Aggregations/groupings
-    
-    Args:
-        question: Natural language question
-        formatted_schema: Formatted database schema
-        
-    Returns:
-        Step-by-step reasoning text
-    """
+    """Plan the query step by step."""
     client = get_client()
     
     prompt = REASONING_PROMPT.format(
