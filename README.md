@@ -89,7 +89,7 @@ uv run python benchmarks/offline_eval.py                     # no model, no API 
 | Metric | Protocol |
 | --- | --- |
 | Text match | Quote-aware comparison: quoted text and identifiers keep their case, whitespace and delimiters; comments are stripped only outside quotes (protocol v2) |
-| Execution agreement | Read-only SQLite (`mode=ro`, `query_only`, an authorizer that rejects DDL/DML, transactions, `ATTACH` and `PRAGMA`); typed and order-aware result comparison; a progress-handler deadline per query; row and byte caps (protocol v2, see [benchmarks/EXECUTION-PROTOCOL.md](benchmarks/EXECUTION-PROTOCOL.md)) |
+| Execution agreement | Read-only SQLite (`mode=ro`, `query_only`, an authorizer that rejects DDL/DML, transactions, `ATTACH` and `PRAGMA`); typed and order-aware result comparison; a progress-handler deadline per query; row and byte caps (protocol v2) |
 | LLM judge | Semantic equivalence, with exact text matches short-circuited |
 
 ```bash

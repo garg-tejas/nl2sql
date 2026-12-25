@@ -1,6 +1,4 @@
 """Bounded, read-only SQLite result agreement (not general SQL equivalence).
-
-See benchmarks/EXECUTION-PROTOCOL.md for ordering, types, and limitations.
 """
 
 from collections import Counter
