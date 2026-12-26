@@ -1,4 +1,4 @@
-"""OpenAI-SDK client for the Z.AI chat completions endpoint."""
+"""OpenAI-SDK client for an OpenAI-compatible chat completions endpoint (Z.AI by default)."""
 
 import openai
 from openai import OpenAI
@@ -15,6 +15,10 @@ from config import (
 
 class LLMError(ValueError):
     """A model call failed in a way the caller can show to the user."""
+
+
+class LLMRateLimitError(LLMError):
+    """The provider refused the call: too many requests, or the key's quota is used up."""
 
 
 class OpenAIClient:
@@ -39,9 +43,11 @@ class OpenAIClient:
                 model=self.model, messages=messages, max_tokens=max_tokens, temperature=temperature
             )
         except openai.AuthenticationError as exc:
-            raise LLMError("The Z.AI API key was rejected. Check ZAI_API_KEY.") from exc
+            raise LLMError("The model provider rejected the API key. Check ZAI_API_KEY.") from exc
         except openai.RateLimitError as exc:
-            raise LLMError("Rate limit exceeded. Please wait a moment and try again.") from exc
+            raise LLMRateLimitError(
+                "The model provider is rate limiting this app's API key. Wait a minute and try again."
+            ) from exc
         except openai.NotFoundError as exc:
             raise LLMError(f"Model '{self.model}' was not found. Check MODEL_NAME.") from exc
         except openai.APITimeoutError as exc:

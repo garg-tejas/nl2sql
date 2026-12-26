@@ -326,12 +326,12 @@ def _git_commit() -> Optional[str]:
         return None
 
 
-def create_pipeline_wrapper(use_reasoning: bool = True):
+def create_pipeline_wrapper(use_reasoning: bool = False):
     """
     Wrap the NL2SQL pipeline for benchmarking.
 
-    Uses the same core pipeline as app.py to ensure identical behavior; use_reasoning=False
-    skips the planning stage so its contribution can be measured.
+    Uses the same core pipeline as app.py to ensure identical behavior; use_reasoning=True
+    adds the planning stage so its effect can be measured.
     """
     from pipeline.core import NL2SQLPipeline
     from utils.openai_client import LLMError

@@ -3,8 +3,8 @@
 
 Arms:
   baseline    one call: the CREATE TABLE statements and the question
-  pipeline    plan, SQL, checks and corrections, as the app runs it
-  no_plan     the pipeline without its planning stage
+  pipeline    the app as shipped: one generation call, checks and corrections
+  planned     the pipeline with a planning call first (off in the app)
 
 Predictions are appended to a JSONL file per model, so a run resumes where it stopped.
 Spend is read from the cost each response reports (Hugging Face router, OpenRouter) and the
@@ -14,6 +14,8 @@ https://github.com/taoyds/test-suite-sql-eval, keep_distinct off, one database p
 
   ZAI_BASE_URL=https://router.huggingface.co/v1 ZAI_API_KEY=... \\
   uv run python benchmarks/compare_baseline.py --model <id> --out benchmarks/results/<name>.jsonl
+
+A committed report can be rescored without a model: --score-only --model <id> --out <report>.json
 """
 
 import argparse
@@ -34,7 +36,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-ARMS = ("baseline", "pipeline", "no_plan")
+ARMS = ("baseline", "pipeline", "planned")
 BASELINE_PROMPT = """Database schema:
 {schema}
 
@@ -200,7 +202,8 @@ def score_run(records, samples, databases, official):
             verdict["extra_columns"] = bool(gold_ok and ok) and extra_columns_only(gold, predicted)
         scored[key] = {**record, **verdict}
 
-    arms = [arm for arm in ARMS if any(a == arm for a, _ in scored)]
+    # Arms from older reports (such as earlier_no_plan) are scored too, after the current ones.
+    arms = sorted(dict.fromkeys(a for a, _ in scored), key=lambda a: ARMS.index(a) if a in ARMS else len(ARMS))
     indices = sorted(set.intersection(*({i for a, i in scored if a == arm} for arm in arms)))
     metrics = ["official", "spider_style", "strict"] if official else ["spider_style", "strict"]
     summary = {"questions": len(indices), "arms": {}, "comparisons": {}}
@@ -221,14 +224,46 @@ def score_run(records, samples, databases, official):
             entry[field] = sum(r[field] for r in rows)
         entry["cost_usd"] = round(sum(r["cost"] for r in rows), 4)
         summary["arms"][arm] = entry
-    for first, second in (("baseline", "pipeline"), ("baseline", "no_plan"), ("pipeline", "no_plan")):
-        if first in arms and second in arms:
-            summary["comparisons"][f"{second} - {first}"] = {
-                metric: paired([scored[first, i][metric] for i in indices],
-                               [scored[second, i][metric] for i in indices])
-                for metric in metrics
-            }
+    for first, second in itertools.combinations(arms, 2):
+        summary["comparisons"][f"{second} - {first}"] = {
+            metric: paired([scored[first, i][metric] for i in indices],
+                           [scored[second, i][metric] for i in indices])
+            for metric in metrics
+        }
     return summary, [scored[arm, i] for i in indices for arm in arms]
+
+
+def load_records(path: Path) -> dict:
+    """Predictions keyed by (arm, question), from a run's JSONL file or a committed report."""
+    text = path.read_text(encoding="utf-8")
+    if path.suffix != ".json":
+        entries = [json.loads(line) for line in text.splitlines()]
+    else:
+        report = json.loads(text)
+        entries = [
+            {"arm": arm, "index": index, "sql": sql, "corrections": 0, "error": None, "calls": 0,
+             "prompt_tokens": 0, "completion_tokens": 0, "cost": 0.0, "truncated": 0}
+            for arm, predictions in report["sql"].items()
+            for index, sql in zip(report["indices"], predictions)
+        ]
+    return {(entry["arm"], entry["index"]): entry for entry in entries}
+
+
+def write_report(path: Path, head: dict, rows: list) -> None:
+    """Settings, summary, and per arm one SQL string and one verdict digit per question."""
+    arms = list(dict.fromkeys(r["arm"] for r in rows))
+    by_arm = {arm: [r for r in rows if r["arm"] == arm] for arm in arms}
+    report = {
+        **head,
+        "indices": [r["index"] for r in by_arm[arms[0]]],
+        "correct": {
+            arm: "".join("1" if r.get("official", r["spider_style"]) else "0" for r in by_arm[arm]) for arm in arms
+        },
+        "sql": {arm: [r["sql"] for r in by_arm[arm]] for arm in arms},
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(report, indent=1)
+    path.write_text(text + "\n", encoding="utf-8")
 
 
 def main():
@@ -263,9 +298,7 @@ def main():
     out = Path(args.out)
     records = {}
     if out.exists():
-        for line in out.read_text(encoding="utf-8").splitlines():
-            entry = json.loads(line)
-            records[entry["arm"], entry["index"]] = entry
+        records = load_records(out)
     out.parent.mkdir(parents=True, exist_ok=True)
 
     todo = [] if args.score_only else [
@@ -273,7 +306,7 @@ def main():
     if todo:
         meter = Meter(args.budget, sum(r["cost"] for r in records.values()))
         llm._client = meter.client
-        pipelines = {"pipeline": NL2SQLPipeline(), "no_plan": NL2SQLPipeline(use_reasoning=False)}
+        pipelines = {"pipeline": NL2SQLPipeline(), "planned": NL2SQLPipeline(use_reasoning=True)}
         stopped = threading.Event()
 
         def run(job):
@@ -297,6 +330,8 @@ def main():
                     print(f"  {done}/{len(todo)} jobs, ${meter.spent:.4f} spent", flush=True)
 
     wanted = {(arm, s["index"]) for s in order for arm in args.arms}
+    if args.score_only and out.suffix == ".json":
+        wanted = set(records)
     records = {k: v for k, v in records.items() if k in wanted}
     if not records:
         return 1
@@ -305,22 +340,14 @@ def main():
     summary, rows = score_run(records, {s["index"]: s for s in samples}, spider / "database", official)
     print(json.dumps(summary, indent=2))
     if args.report:
-        report = {
+        write_report(Path(args.report), {
             "model": args.model,
             "temperature": config.TEMPERATURE,
             "max_tokens": config.MAX_NEW_TOKENS,
             "seed": args.seed,
             "dev_sha256": hashlib.sha256((spider / "dev.json").read_bytes()).hexdigest(),
             "summary": summary,
-            "predictions": [
-                {k: r[k] for k in ("arm", "index", "sql", "corrections", "error", "strict", "spider_style",
-                                   "official",
-                                   "extra_columns", "cost") if k in r}
-                for r in rows
-            ],
-        }
-        Path(args.report).parent.mkdir(parents=True, exist_ok=True)
-        Path(args.report).write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
+        }, rows)
     return 0
 
 

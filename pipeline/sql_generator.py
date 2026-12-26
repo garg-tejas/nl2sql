@@ -4,15 +4,16 @@ import re
 
 import sqlparse
 
-from config import SQL_GENERATION_PROMPT, dialect_hint
+from config import SQL_DIRECT_PROMPT, SQL_GENERATION_PROMPT, dialect_hint
 from utils.openai_client import get_client
 
 
 def generate_sql(question: str, formatted_schema: str, reasoning: str, dialect: str | None = None) -> str:
-    """Ask the model for SQL."""
+    """Ask the model for SQL, from a plan when there is one."""
     client = get_client()
     
-    prompt = SQL_GENERATION_PROMPT.format(
+    template = SQL_GENERATION_PROMPT if reasoning else SQL_DIRECT_PROMPT
+    prompt = template.format(
         schema=formatted_schema,
         question=question,
         reasoning=reasoning,

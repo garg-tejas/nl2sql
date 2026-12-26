@@ -7,9 +7,10 @@ import pytest
 import app as app_module
 from pipeline import answer_generator, reasoning, sql_generator, verifier
 from pipeline.core import NL2SQLPipeline
-from pipeline.schema_check import build_schema_db
+from pipeline.schema_check import build_schema_db, resolution_errors
 from pipeline.schema_processor import parse_schema
-from utils.openai_client import LLMError
+from pipeline.sql_guard import check_read_only
+from utils.openai_client import LLMError, LLMRateLimitError
 
 SCHEMA = """
 CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT, country TEXT);
@@ -36,7 +37,7 @@ class FakeLLM:
         if "break down the query" in prompt:
             self.calls.append("reason")
             return self.plan
-        if "Generate a SQL query" in prompt:
+        if "Generate a SQL query" in prompt or "Write one SQL query" in prompt:
             self.calls.append("sql")
             return self.sql
         self.calls.append("answer")
@@ -58,6 +59,14 @@ def test_happy_path_returns_verified_sql(llm):
     result = NL2SQLPipeline().generate("German customers?", SCHEMA)
     assert result.success and result.is_valid and result.corrections_made == 0
     assert "customers" in result.sql and result.schema_checked
+    assert fake.calls == ["sql", "answer"] and result.reasoning == ""
+    assert "Do not add ids" in fake.prompts[0] and "Reasoning Used" not in fake.prompts[1]
+
+
+def test_planning_is_opt_in(llm):
+    fake = llm(FakeLLM("SELECT name FROM customers"))
+    result = NL2SQLPipeline(use_reasoning=True).generate("Names?", SCHEMA)
+    assert result.success and result.reasoning == "1. Use customers."
     assert fake.calls == ["reason", "sql", "answer"]
 
 
@@ -140,7 +149,7 @@ def test_sql_that_never_parses_is_withheld_but_not_called_an_attack(llm):
 def test_plan_mentioning_a_password_column_still_reaches_generation(llm):
     plan = "1. Use users. 2. Filter where password = hunter2."
     fake = llm(FakeLLM("SELECT id FROM users", plan=plan))
-    result = NL2SQLPipeline().generate("Users without a password", "CREATE TABLE users (id INTEGER, password TEXT);")
+    result = NL2SQLPipeline(use_reasoning=True).generate("Users without a password", "CREATE TABLE users (id INTEGER, password TEXT);")
     assert result.success
     assert plan in next(p for p in fake.prompts if "Generate a SQL query" in p)
     assert plan not in result.reasoning  # still filtered for display
@@ -164,27 +173,36 @@ def test_explanation_failure_still_returns_the_verified_sql(llm):
     llm(NoExplanation("SELECT name FROM customers"))
     result = NL2SQLPipeline().generate("Names?", SCHEMA)
     assert result.success and result.is_valid and "name" in result.sql and result.answer == ""
+    assert "Rate limit" in result.answer_error
 
 
-def test_ablation_skips_only_the_planning_call(llm):
-    fake = llm(FakeLLM("SELECT name FROM customers"))
-    assert NL2SQLPipeline(use_reasoning=False).generate("Names?", SCHEMA).success
-    assert fake.calls == ["sql", "answer"]
+def test_explanation_gets_the_full_token_budget(llm):
+    # Reasoning models count thinking against max_tokens; a small cap came back empty.
+    seen = []
+
+    class Recorder(FakeLLM):
+        def generate_text(self, prompt, **kwargs):
+            seen.append(kwargs)
+            return super().generate_text(prompt)
+
+    llm(Recorder("SELECT name FROM customers"))
+    assert NL2SQLPipeline().generate("Names?", SCHEMA).answer
+    assert seen == [{}, {}]
 
 
 def test_llm_failure_is_reported_as_upstream_error(monkeypatch):
     def boom():
         raise LLMError("The model timed out. Please try again.")
 
-    monkeypatch.setattr(reasoning, "get_client", boom)
+    monkeypatch.setattr(sql_generator, "get_client", boom)
     result = NL2SQLPipeline().generate("q", SCHEMA)
     assert not result.success and result.upstream_error and "timed out" in result.error
 
 
 def test_numbers_in_the_question_reach_the_model_unchanged(llm, monkeypatch):
     seen = {}
-    real = reasoning.plan_query
-    monkeypatch.setattr("pipeline.core.plan_query", lambda q, s: seen.setdefault("q", q) and real(q, s))
+    real = sql_generator.generate_sql
+    monkeypatch.setattr("pipeline.core.generate_sql", lambda q, *a: seen.setdefault("q", q) and real(q, *a))
     llm(FakeLLM("SELECT * FROM orders WHERE total > 1000000"))
     NL2SQLPipeline().generate("orders over 1000000", SCHEMA)
     assert "1000000" in seen["q"]
@@ -250,3 +268,26 @@ def test_the_demo_schema_reaches_the_model_whole_and_is_checked(client):
         assert database.complete
     finally:
         database.close()
+
+
+def test_rate_limit_is_a_429_with_a_readable_message(client, monkeypatch):
+    def limited():
+        raise LLMRateLimitError("The model provider is rate limiting this app's API key.")
+
+    monkeypatch.setattr(sql_generator, "get_client", limited)
+    response = client.post("/generate", json={"schema": SCHEMA, "question": "Names?"})
+    assert response.status_code == 429 and "rate limiting" in response.get_json()["error"]
+
+
+def test_demo_page_and_saved_examples_are_served(client):
+    assert b'data-demo="true"' in client.get("/demo").data
+    assert b'data-demo="false"' in client.get("/").data
+    saved = client.get("/samples.json").get_json()
+    assert saved["model"] and saved["date"] and saved["examples"]
+    for example in saved["examples"]:
+        schema = build_schema_db(saved["schema"])
+        try:
+            check_read_only(example["response"]["sql"])
+            assert not resolution_errors(schema, example["response"]["sql"])
+        finally:
+            schema.close()

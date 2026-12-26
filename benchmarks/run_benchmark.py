@@ -42,8 +42,8 @@ Examples:
                         help="Questions sent to the model concurrently (default: 1)")
     parser.add_argument("--predictions", type=str, default=None,
                         help="JSONL file to save predictions to; rerun with the same file to resume or rescore")
-    parser.add_argument("--no-reasoning", action="store_true",
-                        help="Ablation: generate SQL without the planning stage")
+    parser.add_argument("--reasoning", action="store_true",
+                        help="Ablation: plan before generating SQL (the app does not)")
     parser.add_argument("--yes", "-y", action="store_true",
                         help="Do not ask for confirmation before a full run")
     parser.add_argument("--dry-run", action="store_true",
@@ -97,7 +97,7 @@ def main():
         print("Add your API key to .env file: ZAI_API_KEY=your-key...")
         return 1
     
-    pipeline = create_pipeline_wrapper(use_reasoning=not args.no_reasoning)
+    pipeline = create_pipeline_wrapper(use_reasoning=args.reasoning)
     
     n_samples = None if args.full else args.samples
     if args.full:
@@ -136,7 +136,7 @@ def main():
             "model": MODEL_NAME,
             "endpoint": urlsplit(ZAI_BASE_URL).hostname,
             "temperature": TEMPERATURE,
-            "reasoning": not args.no_reasoning,
+            "reasoning": args.reasoning,
         },
     )
     

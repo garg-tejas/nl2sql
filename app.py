@@ -23,7 +23,13 @@ def _error(message: str, status: int, **extra):
 
 @app.route("/")
 def index():
-    return render_template("index.html")
+    return render_template("index.html", demo=False)
+
+
+@app.route("/demo")
+def demo():
+    """The same page, opened on a saved example. It needs no model."""
+    return render_template("index.html", demo=True)
 
 
 @app.route("/generate", methods=["POST"])
@@ -44,6 +50,8 @@ def generate():
 
     result = pipeline.generate(question, schema, include_answer=True, dialect=dialect)
     if not result.success:
+        if result.rate_limited:
+            return _error(result.error, 429)
         if result.upstream_error:
             return _error(result.error, 502)
         extra = {"security_blocked": True} if result.security_blocked else {}
@@ -55,6 +63,7 @@ def generate():
             "sql": result.sql,
             "reasoning": result.reasoning,
             "answer": result.answer,
+            "answer_error": result.answer_error,
             "verification": {
                 "is_valid": result.is_valid,
                 "corrections_made": result.corrections_made,

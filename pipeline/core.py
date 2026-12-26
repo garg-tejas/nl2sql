@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from config import SUPPORTED_DIALECTS
-from utils.openai_client import LLMError
+from utils.openai_client import LLMError, LLMRateLimitError
 
 from pipeline.schema_processor import format_schema_for_prompt
 from pipeline.reasoning import plan_query
@@ -37,13 +37,15 @@ class PipelineResult:
     disclaimer: str = SQL_SAFETY_DISCLAIMER
     schema_checked: bool = True
     upstream_error: bool = False
+    rate_limited: bool = False
+    answer_error: str = ""
 
 
 class NL2SQLPipeline:
     """Converts natural language to SQL."""
     
-    def __init__(self, enable_security_logging: bool = False, use_reasoning: bool = True):
-        # use_reasoning is disabled only for benchmark ablations
+    def __init__(self, enable_security_logging: bool = False, use_reasoning: bool = False):
+        # Planning lowered accuracy on Spider, so it is off unless a benchmark asks for it.
         self.use_reasoning = use_reasoning
         self.security = SecureLLMPipeline(enable_logging=enable_security_logging)
     
@@ -118,12 +120,13 @@ class NL2SQLPipeline:
 
             final_sql = format_sql(verification.sql)
 
-            answer = ""
+            answer = answer_error = ""
             if include_answer:
                 try:
                     answer = self.security.validate_output(generate_answer(question, final_sql, plan))
                 except LLMError as exc:  # the verified SQL is still worth returning
                     logger.warning("Explanation failed: %s", exc)
+                    answer_error = str(exc)
             
             return PipelineResult(
                 success=True,
@@ -134,7 +137,10 @@ class NL2SQLPipeline:
                 corrections_made=verification.corrections_made,
                 verification_notes=verification.errors,
                 schema_checked=verification.schema_checked,
+                answer_error=answer_error,
             )
 
         except LLMError as e:
-            return PipelineResult(success=False, error=str(e), upstream_error=True)
+            return PipelineResult(
+                success=False, error=str(e), upstream_error=True, rate_limited=isinstance(e, LLMRateLimitError)
+            )

@@ -1,0 +1,56 @@
+{
+ "model": "GLM-4.7-Flash",
+ "provider": "Hugging Face router",
+ "date": "2026-12-26",
+ "schema": "CREATE TABLE PlaylistTrack (\n    PlaylistId INTEGER NOT NULL,\n    TrackId INTEGER NOT NULL,\n    PRIMARY KEY (PlaylistId, TrackId),\n    FOREIGN KEY (PlaylistId) REFERENCES Playlist(PlaylistId),\n    FOREIGN KEY (TrackId) REFERENCES Track(TrackId)\n);\n\nCREATE TABLE Playlist (\n    PlaylistId INTEGER PRIMARY KEY,\n    Name NVARCHAR(120)\n);\n\nCREATE TABLE InvoiceLine (\n    InvoiceLineId INTEGER PRIMARY KEY,\n    InvoiceId INTEGER NOT NULL,\n    TrackId INTEGER NOT NULL,\n    UnitPrice NUMERIC(10,2) NOT NULL,\n    Quantity INTEGER NOT NULL,\n    FOREIGN KEY (InvoiceId) REFERENCES Invoice(InvoiceId),\n    FOREIGN KEY (TrackId) REFERENCES Track(TrackId)\n);\n\nCREATE TABLE Invoice (\n    InvoiceId INTEGER PRIMARY KEY,\n    CustomerId INTEGER NOT NULL,\n    InvoiceDate DATETIME NOT NULL,\n    BillingAddress NVARCHAR(70),\n    BillingCity NVARCHAR(40),\n    BillingState NVARCHAR(40),\n    BillingCountry NVARCHAR(40),\n    BillingPostalCode NVARCHAR(10),\n    Total NUMERIC(10,2) NOT NULL,\n    FOREIGN KEY (CustomerId) REFERENCES Customer(CustomerId)\n);\n\nCREATE TABLE Employee (\n    EmployeeId INTEGER PRIMARY KEY,\n    LastName NVARCHAR(20) NOT NULL,\n    FirstName NVARCHAR(20) NOT NULL,\n    Title NVARCHAR(30),\n    ReportsTo INTEGER,\n    BirthDate DATETIME,\n    HireDate DATETIME,\n    Address NVARCHAR(70),\n    City NVARCHAR(40),\n    State NVARCHAR(40),\n    Country NVARCHAR(40),\n    PostalCode NVARCHAR(10),\n    Phone NVARCHAR(24),\n    Fax NVARCHAR(24),\n    Email NVARCHAR(60),\n    FOREIGN KEY (ReportsTo) REFERENCES Employee(EmployeeId)\n);\n\nCREATE TABLE Customer (\n    CustomerId INTEGER PRIMARY KEY,\n    FirstName NVARCHAR(40) NOT NULL,\n    LastName NVARCHAR(20) NOT NULL,\n    Company NVARCHAR(80),\n    Address NVARCHAR(70),\n    City NVARCHAR(40),\n    State NVARCHAR(40),\n    Country NVARCHAR(40),\n    PostalCode NVARCHAR(10),\n    Phone NVARCHAR(24),\n    Fax NVARCHAR(24),\n    Email NVARCHAR(60) NOT NULL,\n    SupportRepId INTEGER,\n    FOREIGN KEY (SupportRepId) REFERENCES Employee(EmployeeId)\n);\n\nCREATE TABLE Track (\n    TrackId INTEGER PRIMARY KEY,\n    Name NVARCHAR(200) NOT NULL,\n    AlbumId INTEGER,\n    MediaTypeId INTEGER NOT NULL,\n    GenreId INTEGER,\n    Composer NVARCHAR(220),\n    Milliseconds INTEGER NOT NULL,\n    Bytes INTEGER,\n    UnitPrice NUMERIC(10,2) NOT NULL,\n    FOREIGN KEY (AlbumId) REFERENCES Album(AlbumId),\n    FOREIGN KEY (MediaTypeId) REFERENCES MediaType(MediaTypeId),\n    FOREIGN KEY (GenreId) REFERENCES Genre(GenreId)\n);\n\nCREATE TABLE MediaType (\n    MediaTypeId INTEGER PRIMARY KEY,\n    Name NVARCHAR(120)\n);\n\nCREATE TABLE Genre (\n    GenreId INTEGER PRIMARY KEY,\n    Name NVARCHAR(120)\n);\n\nCREATE TABLE Album (\n    AlbumId INTEGER PRIMARY KEY,\n    Title NVARCHAR(160) NOT NULL,\n    ArtistId INTEGER,\n    FOREIGN KEY (ArtistId) REFERENCES Artist(ArtistId)\n);\n\nCREATE TABLE Artist (\n    ArtistId INTEGER PRIMARY KEY,\n    Name NVARCHAR(120)\n);",
+ "examples": [
+  {
+   "label": "Sales by genre",
+   "question": "Show total sales by genre",
+   "response": {
+    "answer": "This query calculates the total revenue generated for each music genre by connecting sales records with track and genre information. It multiplies the price and quantity of every item sold to determine the total value, then groups these figures by genre name. The final output will display a list of genres alongside their respective total sales amounts.",
+    "reasoning": "",
+    "sql": "SELECT Genre.Name,\n       SUM(InvoiceLine.UnitPrice * InvoiceLine.Quantity)\nFROM InvoiceLine\nJOIN Track ON InvoiceLine.TrackId = Track.TrackId\nJOIN Genre ON Track.GenreId = Genre.GenreId\nGROUP BY Genre.Name;",
+    "success": true,
+    "verification": {
+     "corrections_made": 0,
+     "is_valid": true,
+     "notes": [],
+     "schema_checked": true
+    }
+   }
+  },
+  {
+   "label": "Inactive customers",
+   "question": "List customers who have no invoices",
+   "response": {
+    "answer": "This query retrieves the names of customers who have not made any purchases. It combines every customer record with their invoices and then removes anyone who has a matching invoice, leaving only those with no invoices. The final output will simply display the first and last names of these inactive customers.",
+    "reasoning": "",
+    "sql": "SELECT FirstName,\n       LastName\nFROM Customer\nLEFT JOIN Invoice ON Customer.CustomerId = Invoice.CustomerId\nWHERE Invoice.InvoiceId IS NULL;",
+    "success": true,
+    "verification": {
+     "corrections_made": 0,
+     "is_valid": true,
+     "notes": [],
+     "schema_checked": true
+    }
+   }
+  },
+  {
+   "label": "Top customers",
+   "question": "Top 10 customers by total spending",
+   "response": {
+    "answer": "This query connects customer profiles with their purchase history to calculate the total amount spent by each person. It groups these totals by name, sorts them from highest to lowest, and displays only the top 10 biggest spenders.",
+    "reasoning": "",
+    "sql": "SELECT c.FirstName,\n       c.LastName,\n       SUM(i.Total) AS TotalSpending\nFROM Customer c\nJOIN Invoice i ON c.CustomerId = i.CustomerId\nGROUP BY c.FirstName,\n         c.LastName\nORDER BY TotalSpending DESC\nLIMIT 10;",
+    "success": true,
+    "verification": {
+     "corrections_made": 0,
+     "is_valid": true,
+     "notes": [],
+     "schema_checked": true
+    }
+   }
+  }
+ ]
+}

@@ -11,10 +11,10 @@ def generate_answer(question: str, sql: str, reasoning: str) -> str:
     prompt = ANSWER_GENERATION_PROMPT.format(
         question=question,
         sql=sql,
-        reasoning=reasoning
+        reasoning=f"Reasoning Used:\n{reasoning}\n\n" if reasoning else "",
     )
     
-    response = client.generate_text(prompt, max_tokens=512)
+    response = client.generate_text(prompt)
     
     return clean_answer(response)
 

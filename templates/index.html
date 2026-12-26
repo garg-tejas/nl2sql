@@ -4,6 +4,13 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>NL-2-SQL</title>
+    <meta name="description" content="Ask a question in English and get a read-only SQL query, checked against your schema, with a plain-English explanation." />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://lang-2-sql.vercel.app/" />
+    <meta property="og:title" content="NL-2-SQL: questions to read-only SQL" />
+    <meta property="og:description" content="Ask a question in English and get a read-only SQL query, checked against your schema, with a plain-English explanation." />
+    <meta name="twitter:card" content="summary" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link
       href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
       rel="stylesheet"
@@ -11,7 +18,7 @@
     <link rel="stylesheet" href="/styles.css" />
   </head>
 
-  <body>
+  <body data-demo="{{ 'true' if demo else 'false' }}">
     <div class="container">
       <!-- Header -->
       <header class="header">
@@ -32,6 +39,10 @@
             <h1>NL-2-SQL</h1>
             <p>Transform questions into queries</p>
           </div>
+        </div>
+        <div class="header-links">
+          <button type="button" class="link-btn" onclick="showSample()">Try a sample</button>
+          <a href="https://github.com/garg-tejas/nl2sql">GitHub</a>
         </div>
       </header>
 
@@ -61,10 +72,7 @@
               <p>Paste CREATE TABLE statements to describe your schema</p>
             </div>
             <div class="editor-box">
-              <textarea id="schema-input" spellcheck="false">
-
-
-CREATE TABLE PlaylistTrack (
+              <textarea id="schema-input" spellcheck="false">CREATE TABLE PlaylistTrack (
     PlaylistId INTEGER NOT NULL,
     TrackId INTEGER NOT NULL,
     PRIMARY KEY (PlaylistId, TrackId),
@@ -247,7 +255,13 @@ CREATE TABLE Artist (
           <div class="panel-inner">
             <div class="panel-title">
               <h2>Your SQL Query</h2>
-              <p>Generated with step-by-step reasoning</p>
+              <p>Read-only, checked against your schema</p>
+            </div>
+
+            <div id="sample-banner" class="sample-banner" hidden>
+              <strong>Saved example</strong>
+              <span id="sample-meta"></span>
+              <div id="sample-picker" class="sample-picker"></div>
             </div>
 
             <div id="results-container">
@@ -292,6 +306,50 @@ CREATE TABLE Artist (
         tab.addEventListener("click", () => showTab(tab.dataset.tab));
       });
 
+      let savedSamples;
+
+      async function loadSamples() {
+        if (!savedSamples) {
+          const res = await fetch("/samples.json");
+          if (!res.ok) throw new Error("HTTP " + res.status);
+          savedSamples = await res.json();
+        }
+        return savedSamples;
+      }
+
+      // A recorded run of this app, shown without calling a model and always labelled as such.
+      async function showSample(index = 0) {
+        if (document.getElementById("generate-btn").disabled) return;
+        let saved;
+        try {
+          saved = await loadSamples();
+        } catch (e) {
+          showTab("result");
+          showError("Could not load the saved examples: " + e.message, false);
+          return;
+        }
+        const example = saved.examples[index];
+        document.getElementById("schema-input").value = saved.schema;
+        document.getElementById("question-input").value = example.question;
+        document.getElementById("dialect-input").value = "";
+        document.getElementById("sample-meta").textContent =
+          `Recorded ${saved.date} with ${saved.model} via the ${saved.provider}. ` +
+          `Nothing is being generated now. Question: "${example.question}"`;
+        document.getElementById("sample-picker").replaceChildren(
+          ...saved.examples.map((item, i) => {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.textContent = item.label;
+            button.setAttribute("aria-pressed", i === index);
+            button.addEventListener("click", () => showSample(i));
+            return button;
+          })
+        );
+        displayResults(example.response);
+        document.getElementById("sample-banner").hidden = false;
+        showTab("result");
+      }
+
       function fillExample(text) {
         document.getElementById("question-input").value = text;
       }
@@ -315,11 +373,13 @@ CREATE TABLE Artist (
         btn.disabled = true;
 
         showTab("result");
+        document.getElementById("sample-banner").hidden = true;
+        document.getElementById("copy-btn").style.display = "none";
         document.getElementById("results-container").innerHTML = `
                 <div class="loading-state">
                     <div class="loading-spinner"></div>
                     <p>Analyzing your question...</p>
-                    <span>This may take 10-30 seconds</span>
+                    <span>This can take up to a minute</span>
                 </div>
             `;
 
@@ -338,10 +398,10 @@ CREATE TABLE Artist (
           if (data.success) {
             displayResults(data);
           } else {
-            showError(data.error, data.security_blocked);
+            showError(data.error, data.security_blocked, res.status >= 500 || res.status === 429);
           }
         } catch (e) {
-          showError("Connection failed: " + e.message, false);
+          showError("Connection failed: " + e.message, false, true);
         } finally {
           btn.classList.remove("loading");
           btn.disabled = false;
@@ -366,16 +426,14 @@ CREATE TABLE Artist (
         const steps = parseSteps(data.reasoning);
 
         document.getElementById("results-container").innerHTML = `
-                ${
-                  data.answer
-                    ? `
                 <div class="result-answer">
                     <div class="result-header">In Plain English</div>
-                    <div class="answer-text">${escapeHtml(data.answer)}</div>
+                    <div class="answer-text">${
+                      data.answer
+                        ? inlineMarkdown(data.answer)
+                        : "No explanation this time. " + escapeHtml(data.answer_error || "")
+                    }</div>
                 </div>
-                `
-                    : ""
-                }
                 
                 <div class="result-sql">
                     <div class="result-header">
@@ -387,6 +445,7 @@ CREATE TABLE Artist (
                     )}</code></pre>
                 </div>
                 
+                ${steps.length ? `
                 <div class="result-flow">
                     <div class="result-header">How I figured it out</div>
                     <div class="flow-steps">
@@ -395,7 +454,7 @@ CREATE TABLE Artist (
                             (step, i) => `
                             <div class="flow-step">
                                 <div class="step-marker">${i + 1}</div>
-                                <div class="step-text">${escapeHtml(step)}</div>
+                                <div class="step-text">${inlineMarkdown(step)}</div>
                             </div>
                             ${
                               i < steps.length - 1
@@ -407,12 +466,13 @@ CREATE TABLE Artist (
                           .join("")}
                     </div>
                 </div>
+                ` : ""}
             `;
 
         document.getElementById("copy-btn").style.display = "inline-flex";
       }
 
-      function showError(msg, isSecurityBlock = false) {
+      function showError(msg, isSecurityBlock = false, offerSample = false) {
         const title = isSecurityBlock
           ? "Request Blocked"
           : "Something went wrong";
@@ -424,6 +484,12 @@ CREATE TABLE Artist (
                       !isSecurityBlock
                         ? '<button class="btn-retry" onclick="generateSQL()" style="margin-top: 20px;">🔄 Retry</button>'
                         : '<button class="btn-retry" onclick="showTab(\'question\')" style="margin-top: 20px;">← Modify Question</button>'
+                    }
+                    ${
+                      offerSample
+                        ? '<p class="fallback">The live model is unavailable. You can look at a recorded run of a sample question instead.</p>' +
+                          '<button class="btn-retry" onclick="showSample()">View a saved example</button>'
+                        : ""
                     }
                 </div>
             `;
@@ -446,6 +512,14 @@ CREATE TABLE Artist (
         return steps;
       }
 
+      // Models write **bold**, `code` and # headings; show them as such, never as markup from the model.
+      function inlineMarkdown(text) {
+        return escapeHtml(text)
+          .replace(/^\s*#{1,6}\s+/gm, "")
+          .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
+          .replace(/`([^`\n]+)`/g, "<code>$1</code>");
+      }
+
       function escapeHtml(t) {
         const d = document.createElement("div");
         d.textContent = t;
@@ -465,6 +539,8 @@ CREATE TABLE Artist (
         }
         setTimeout(() => (btn.textContent = "Copy SQL"), 2000);
       }
+
+      if (document.body.dataset.demo === "true") showSample();
     </script>
   </body>
 </html>
