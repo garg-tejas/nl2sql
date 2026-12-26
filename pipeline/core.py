@@ -6,8 +6,8 @@ This ensures consistent behavior across all execution paths.
 """
 
 import logging
-from dataclasses import dataclass, field
-from typing import Optional
+from dataclasses import dataclass, field, replace
+from typing import Iterator, Optional
 
 from config import SUPPORTED_DIALECTS
 from utils.openai_client import LLMError, LLMRateLimitError
@@ -39,6 +39,7 @@ class PipelineResult:
     upstream_error: bool = False
     rate_limited: bool = False
     answer_error: str = ""
+    explaining: bool = False  # the SQL is final and the explanation is still being written
 
 
 class NL2SQLPipeline:
@@ -59,23 +60,38 @@ class NL2SQLPipeline:
         """Run the pipeline.
         schema: DDL (tables, views, ALTER TABLE).
         dialect: a key of SUPPORTED_DIALECTS, or None to leave it open."""
+        *_, result = self.generate_steps(question, schema, include_answer, dialect)
+        return result
+
+    def generate_steps(
+        self,
+        question: str,
+        schema: str,
+        include_answer: bool = True,
+        dialect: Optional[str] = None,
+    ) -> Iterator[PipelineResult]:
+        """Like generate, but with include_answer the verified SQL is yielded before it is explained.
+        The last result is the complete one."""
         if not schema or not schema.strip():
-            return PipelineResult(
+            yield PipelineResult(
                 success=False,
                 error="Please provide a database schema"
             )
+            return
         
         if not question or not question.strip():
-            return PipelineResult(
+            yield PipelineResult(
                 success=False,
                 error="Please provide a question"
             )
+            return
         
         if dialect is not None and dialect not in SUPPORTED_DIALECTS:
-            return PipelineResult(
+            yield PipelineResult(
                 success=False,
                 error=f"Unsupported dialect. Choose one of: {', '.join(SUPPORTED_DIALECTS)}."
             )
+            return
 
         question = question.strip()
         schema = schema.strip()
@@ -83,11 +99,12 @@ class NL2SQLPipeline:
         validation = self.security.validate_input(question, schema)
         
         if not validation.is_safe:
-            return PipelineResult(
+            yield PipelineResult(
                 success=False,
                 error=validation.rejection_reason,
                 security_blocked=True
             )
+            return
         
         question = validation.sanitized_input
         
@@ -105,42 +122,45 @@ class NL2SQLPipeline:
             verification = verify_and_correct(sql, question, schema, dialect)
 
             if not verification.parseable:
-                return PipelineResult(
+                yield PipelineResult(
                     success=False,
                     error="The model did not produce SQL that could be parsed, so nothing was returned.",
                     reasoning=reasoning,
                 )
+                return
             if not verification.read_only:
-                return PipelineResult(
+                yield PipelineResult(
                     success=False,
                     error="The generated query was rejected because it is not a read-only SELECT.",
                     security_blocked=True,
                     reasoning=reasoning,
                 )
+                return
 
             final_sql = format_sql(verification.sql)
 
-            answer = answer_error = ""
-            if include_answer:
-                try:
-                    answer = self.security.validate_output(generate_answer(question, final_sql, plan))
-                except LLMError as exc:  # the verified SQL is still worth returning
-                    logger.warning("Explanation failed: %s", exc)
-                    answer_error = str(exc)
-            
-            return PipelineResult(
+            result = PipelineResult(
                 success=True,
                 sql=final_sql,
                 reasoning=reasoning,
-                answer=answer,
                 is_valid=verification.is_valid,
                 corrections_made=verification.corrections_made,
                 verification_notes=verification.errors,
                 schema_checked=verification.schema_checked,
-                answer_error=answer_error,
             )
 
+            if include_answer:
+                yield replace(result, explaining=True)
+                try:
+                    result.answer = self.security.validate_output(generate_answer(question, final_sql, plan))
+                except LLMError as exc:  # the verified SQL is still worth returning
+                    logger.warning("Explanation failed: %s", exc)
+                    result.answer_error = str(exc)
+
+            yield result
+
         except LLMError as e:
-            return PipelineResult(
+            yield PipelineResult(
                 success=False, error=str(e), upstream_error=True, rate_limited=isinstance(e, LLMRateLimitError)
             )
+            return

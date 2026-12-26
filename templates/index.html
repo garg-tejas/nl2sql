@@ -391,14 +391,16 @@ CREATE TABLE Artist (
               schema,
               question,
               dialect: document.getElementById("dialect-input").value || null,
+              stream: true,
             }),
           });
-          const data = await res.json();
-
-          if (data.success) {
-            displayResults(data);
-          } else {
-            showError(data.error, data.security_blocked, res.status >= 500 || res.status === 429);
+          // The SQL arrives first and the explanation a model call later; errors are a single object.
+          for await (const data of jsonLines(res)) {
+            if (data.success) {
+              displayResults(data);
+            } else {
+              showError(data.error, data.security_blocked, res.status >= 500 || res.status === 429);
+            }
           }
         } catch (e) {
           showError("Connection failed: " + e.message, false, true);
@@ -406,6 +408,19 @@ CREATE TABLE Artist (
           btn.classList.remove("loading");
           btn.disabled = false;
         }
+      }
+
+      async function* jsonLines(res) {
+        const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+        let buffer = "";
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          const lines = (buffer + value).split("\n");
+          buffer = lines.pop();
+          for (const line of lines.filter(Boolean)) yield JSON.parse(line);
+        }
+        if (buffer.trim()) yield JSON.parse(buffer);
       }
 
       // Say exactly what was checked, not just "valid".
@@ -429,7 +444,9 @@ CREATE TABLE Artist (
                 <div class="result-answer">
                     <div class="result-header">In Plain English</div>
                     <div class="answer-text">${
-                      data.answer
+                      data.explaining
+                        ? "Writing the explanation..."
+                        : data.answer
                         ? inlineMarkdown(data.answer)
                         : "No explanation this time. " + escapeHtml(data.answer_error || "")
                     }</div>

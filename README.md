@@ -42,7 +42,7 @@ A planning (chain-of-thought) call before generation is still in the code (`NL2S
 
 ## API
 
-`POST /generate` with `{"schema": "CREATE TABLE …", "question": "…"}`, and optionally `"dialect"`: `sqlite`, `postgres`, `mysql` or `tsql`.
+`POST /generate` with `{"schema": "CREATE TABLE …", "question": "…"}`, and optionally `"dialect"`: `sqlite`, `postgres`, `mysql` or `tsql`. With `"stream": true` the reply is one JSON object per line: the verified SQL first, then the same object with its explanation.
 
 ```json
 {
