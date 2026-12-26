@@ -2,6 +2,7 @@
 
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Dict, Iterator, List, Optional, Tuple
 
 import sqlglot
@@ -96,8 +97,10 @@ def _syntax_trees(statement: str, dialect: Optional[str]) -> Iterator[exp.Expres
         yield tree
 
 
+@lru_cache(maxsize=1)  # the prompt and the verifier read the same schema: parse it once per request
 def parse_schema(schema_text: str, dialect: Optional[str] = None) -> ParsedSchema:
-    """Read tables and views, folding ALTER TABLE into the tables. What cannot be read is kept as text."""
+    """Read tables and views, folding ALTER TABLE into the tables. What cannot be read is kept as text.
+    The result is cached and shared, so callers must not change it."""
     schema = ParsedSchema()
     changes = []
     for statement in _statements(schema_text):
