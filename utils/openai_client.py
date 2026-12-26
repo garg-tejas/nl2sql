@@ -1,8 +1,5 @@
 """OpenAI-SDK client for an OpenAI-compatible chat completions endpoint (Z.AI by default)."""
 
-import openai
-from openai import OpenAI
-
 from config import (
     LLM_TIMEOUT_S,
     MAX_NEW_TOKENS,
@@ -25,6 +22,8 @@ class OpenAIClient:
     def __init__(self):
         if not ZAI_API_KEY:
             raise LLMError("ZAI_API_KEY is not set. Add it to the .env file (get a key at https://z.ai).")
+        from openai import OpenAI  # imported on first use: it is most of the app's cold start
+
         self.client = OpenAI(
             api_key=ZAI_API_KEY, base_url=ZAI_BASE_URL, timeout=LLM_TIMEOUT_S, max_retries=2
         )
@@ -36,6 +35,8 @@ class OpenAIClient:
         max_tokens: int = MAX_NEW_TOKENS,
         temperature: float = TEMPERATURE,
     ) -> str:
+        import openai
+
         messages = [{"role": "user", "content": prompt}]
 
         try:
